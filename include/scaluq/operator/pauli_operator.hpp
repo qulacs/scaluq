@@ -263,12 +263,12 @@ void bind_operator_pauli_operator_hpp(nb::module_& m) {
              "$(n-1)$ -th qubit to $0$ -th qubit.")
         .def("get_matrix_ignoring_coef",
              &PauliOperator<Prec>::get_matrix_ignoring_coef,
-             "Get matrix representation of the PauliOperator, but with forcing ``coef=1``. "
+             "Get the matrix representation of the PauliOperator with ``coef=1.0``. "
              "Only the X, Y, and Z components are taken into account in the result.")
         .def("get_full_matrix_ignoring_coef",
              &PauliOperator<Prec>::get_full_matrix_ignoring_coef,
              "n_qubits"_a,
-             "Get matrix representation of the PauliOperator, but with forcing `coef=1.`")
+             "Get the matrix representation on all ``n_qubits`` qubits with ``coef=1.0``.")
         .def(
             "get_matrix_triplets_ignoring_coef",
             [](const PauliOperator<Prec>& pauli) {
