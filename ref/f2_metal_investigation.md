@@ -4,6 +4,12 @@
 対象: `ref/scaluq_improvements.md`（統合ブランチ側）の F2・F3 の手順 1〜2 と、手順 3 の机上評価
 結論の扱い: 実機で確認した事実と、コードを読んで推定した事項は分けて書く。性能値は参考値（後述の理由で再測定が必要）。
 
+## 関連プロジェクトの進捗（2026-12-02 確認）
+
+- Kokkos のメンテナーは、Apple GPU 向けの実験的な対応として AdaptiveCpp / Metal の統合を検討している。11 月 21 日にはメンテナーのフォークで段階的なテストが通過した。関連 PR #9777 は `Kokkos::abort` と `TeamPolicy::team_size_max` の修正で、レビュー待ち。 [Kokkos #9750](https://github.com/kokkos/kokkos/issues/9750) · [CI 結果](https://github.com/masterleinad/kokkos/actions/runs/44797575107/job/136501003471) · [Kokkos PR #9777](https://github.com/kokkos/kokkos/pull/9777)
+- AdaptiveCpp では Metal のサブグループ数取得がマージ済み。既存の実験環境が使う旧リビジョン向けのパッチは引き続きこの報告に収録している。 [AdaptiveCpp PR #2325](https://github.com/AdaptiveCpp/AdaptiveCpp/pull/2325)
+- ワークグループをまたぐリダクションの可視性、ローカル／グローバルポインタの実行時選択、アトミック操作の能力照会は引き続き未解決。Scaluq の実験ビルドは下記のパッチ済み構成に依存する。 [AdaptiveCpp #2311](https://github.com/AdaptiveCpp/AdaptiveCpp/issues/2311) · [AdaptiveCpp #2313](https://github.com/AdaptiveCpp/AdaptiveCpp/issues/2313) · [AdaptiveCpp #2310](https://github.com/AdaptiveCpp/AdaptiveCpp/issues/2310)
+
 ## 前提: Metal で scaluq を使うには f32（単精度）が必要
 
 **Metal（Apple Silicon GPU）で動かせる精度は f32 だけ。f64（倍精度）は使えない。**
