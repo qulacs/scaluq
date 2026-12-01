@@ -55,6 +55,15 @@ foreach(LIBRARY IN LISTS SCALUQ_LIBRARIES)
     endif()
 endforeach()
 
+# IntelLLVM can spend minutes optimizing these SYCL F16 translation units at
+# -O3. Source options follow the inherited optimization flags.
+if(SCALUQ_USE_SYCL AND SCALUQ_FLOAT16 AND CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
+    set_property(SOURCE gate/param_gate_pauli.cpp APPEND PROPERTY COMPILE_OPTIONS
+        "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,scaluq_default_f16>>:-O1>")
+    set_property(SOURCE gate/update_ops_dm_standard.cpp APPEND PROPERTY COMPILE_OPTIONS
+        "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,scaluq_host_f16>>:-O1>")
+endif()
+
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/scaluq DESTINATION include/scaluq)
 install(TARGETS scaluq ${SCALUQ_LIBRARIES} kokkos kokkoscore kokkoscontainers kokkosalgorithms kokkossimd nlohmann_json EXPORT scaluqTargets LIBRARY DESTINATION lib PUBLIC_HEADER DESTINATION include)
 install(EXPORT scaluqTargets FILE scaluq-config.cmake DESTINATION share/cmake/scaluq/ NAMESPACE scaluq::)
