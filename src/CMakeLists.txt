@@ -58,9 +58,11 @@ endforeach()
 # IntelLLVM can spend minutes optimizing these SYCL F16 translation units at
 # -O3. Source options follow the inherited optimization flags.
 if(SCALUQ_USE_SYCL AND SCALUQ_FLOAT16 AND CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
-    set_property(SOURCE gate/param_gate_pauli.cpp APPEND PROPERTY COMPILE_OPTIONS
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/gate/param_gate_pauli.cpp
+        DIRECTORY ${PROJECT_SOURCE_DIR} APPEND PROPERTY COMPILE_OPTIONS
         "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,scaluq_default_f16>>:-O1>")
-    set_property(SOURCE gate/update_ops_dm_standard.cpp APPEND PROPERTY COMPILE_OPTIONS
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/gate/update_ops_dm_standard.cpp
+        DIRECTORY ${PROJECT_SOURCE_DIR} APPEND PROPERTY COMPILE_OPTIONS
         "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,scaluq_host_f16>>:-O1>")
 endif()
 
