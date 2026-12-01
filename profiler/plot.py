@@ -1,6 +1,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import TwoSlopeNorm
+from matplotlib.ticker import FuncFormatter
 
 def plot_heatmap(speedup_data, spaces, precision, group, omp_threads, output_path):
     if "host_serial" not in spaces:
@@ -75,10 +76,14 @@ def plot_heatmap(speedup_data, spaces, precision, group, omp_threads, output_pat
                     fontsize=9,
                 )
 
-    fig.colorbar(
+    cbar = fig.colorbar(
         image,
         ax=ax,
         label="Speedup vs host_serial",
+    )
+
+    cbar.ax.yaxis.set_major_formatter(
+        FuncFormatter(lambda x, pos: f"{2**x:.2g}x")
     )
 
     fig.tight_layout()
