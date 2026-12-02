@@ -290,6 +290,23 @@ TYPED_TEST(OperatorBatchedTest, Apply) {
     }
 }
 
+TYPED_TEST(OperatorBatchedTest, ApplyMixedPaulis) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    using Pauli = PauliOperator<Prec>;
+
+    OperatorBatched<Prec, Space> ops(std::vector<std::vector<Pauli>>{
+        {Pauli("X 0", 2.), Pauli("Z 0", 3.), Pauli("Y 1", 4.), Pauli("X 0 Z 1", 0.5)},
+        {}});
+    StateVector<Prec, Space> state(2);
+    state.set_computational_basis(1);
+
+    const auto results = ops.get_applied_states(state, 1);
+    EXPECT_EQ(results.get_state_vector_at(0).get_amplitudes(),
+              (std::vector<StdComplex>{{2.5, 0}, {-3, 0}, {0, 0}, {0, 4}}));
+    EXPECT_EQ(results.get_state_vector_at(1).get_amplitudes(), std::vector<StdComplex>(4));
+}
+
 TYPED_TEST(OperatorBatchedTest, Json) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
