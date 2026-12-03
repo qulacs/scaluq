@@ -92,7 +92,7 @@ jobs:
       SCALUQ_HIP_ARCH: "AMD_GFX942"
       SCALUQ_SYCL_ARCH: "INTEL_GEN"
       SCALUQ_FLOAT16: ${{ (matrix.device == 'cpu' || matrix.compiler == 'clang') && 'OFF' || 'ON' }}
-      SCALUQ_FLOAT32: ${{ (matrix.device == 'cpu' || matrix.device == 'sycl') && 'OFF' || 'ON' }}
+      SCALUQ_FLOAT32: ${{ matrix.device == 'cpu' && 'OFF' || 'ON' }}
       SCALUQ_FLOAT64: "ON"
       SCALUQ_BFLOAT16: ${{ (matrix.device == 'cpu' || matrix.compiler == 'clang') && 'OFF' || 'ON' }}
     steps:
