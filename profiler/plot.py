@@ -7,7 +7,10 @@ def plot_heatmap(speedup_data, spaces, precision, group, omp_threads, output_pat
     if "host_serial" not in spaces:
         raise ValueError("host_serial baseline is missing")
 
-    nqubits_list = sorted(list(speedup_data[group][precision]["nqubits"].keys()))
+    nqubits_list = sorted(
+        list(speedup_data[group][precision]["nqubits"].keys()),
+        key=int,
+    )
 
     values = np.full(
         (len(spaces), len(nqubits_list)),
@@ -29,9 +32,14 @@ def plot_heatmap(speedup_data, spaces, precision, group, omp_threads, output_pat
 
     log_values = np.log2(valid)
     max_deviation = max(
-        abs(log_values.min()),
-        abs(log_values.max()),
+        log_values.max(),
         0.01,
+    )
+
+    color_values = np.clip(
+        np.log2(values),
+        -max_deviation,
+        max_deviation,
     )
 
     norm = TwoSlopeNorm(
@@ -46,7 +54,7 @@ def plot_heatmap(speedup_data, spaces, precision, group, omp_threads, output_pat
     )
 
     image = ax.imshow(
-        np.log2(values),
+        color_values,
         cmap="RdYlGn",
         norm=norm,
         aspect="auto",

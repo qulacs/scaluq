@@ -3,9 +3,6 @@ import scaluq as scaluqbase
 class UnsupportedPrecisionError(Exception):
     pass
 
-class UnsupportedSyclError(Exception):
-    pass
-
 class Detector:
     gpu_backends = {'cuda', 'hip', 'sycl'}
 
@@ -20,6 +17,4 @@ class Detector:
             return ['default(host)', 'host_serial']
 
         elif (default in self.gpu_backends):
-            if(default == 'sycl' and self.precision == 'f16'):
-                raise UnsupportedSyclError("SYCL(f16) is not supported")
             return [f"default({default})", 'host', 'host_serial']

@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import patch
-from ..detector import Detector, UnsupportedSyclError, UnsupportedPrecisionError
+from ..detector import Detector, UnsupportedPrecisionError
 
 def test_detect_host():
     with patch(
@@ -53,18 +53,6 @@ def test_detect_sycl():
         spaces = detector.detect()
 
     assert spaces == ["default(sycl)", "host", "host_serial"]
-
-def test_detect_sycl_error():
-    with patch(
-        "profiler.detector.scaluqbase.get_default_execution_space",
-        return_value="sycl",
-    ), patch(
-        "profiler.detector.scaluqbase.precision_available",
-        return_value=True,
-    ):
-        with pytest.raises(UnsupportedSyclError):
-            detector = Detector("f16")
-            spaces = detector.detect()
 
 def test_detect_unsupported_error():
     with patch(
