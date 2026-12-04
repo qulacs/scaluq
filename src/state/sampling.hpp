@@ -77,11 +77,12 @@ std::vector<std::vector<std::uint64_t>> sample_probabilities(std::uint64_t batch
         KOKKOS_LAMBDA(std::uint64_t idx) {
             const auto batch = idx / count;
             auto generator = random.get(idx, random_stream_sampling(0));
+            const Accum limit = limits(batch);
             Accum r;
             if constexpr (std::is_same_v<Accum, float>)
-                r = uniform01<Accum>(generator) * limits(batch);
+                r = uniform01<Accum>(generator) * limit;
             else
-                r = generator.drand(0., limits(batch));
+                r = generator.drand(0., limit);
             std::uint64_t lo = 0, hi = dim + 1;
             while (hi - lo > 1) {
                 const auto mid = (lo + hi) / 2;
