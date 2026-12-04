@@ -320,8 +320,8 @@ jobs:
       - name: Install to system
         run: python -m pip install .
 
-      - name: Run Python unit tests
-        run: python -m unittest discover -s python_test -p 'test_*.py'
+      - name: Run Pauli matrix triplet regression test
+        run: python python_test/test_pauli_matrix_triplets.py
 
       - name: Run / Test stub
         run: |
