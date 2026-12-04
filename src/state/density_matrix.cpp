@@ -1,7 +1,9 @@
 #include <scaluq/prec_space.hpp>
-#include <scaluq/util/device_random.hpp>
 #include <scaluq/state/density_matrix.hpp>
+#include <scaluq/util/device_random.hpp>
 #include <scaluq/util/math.hpp>
+
+#include "sampling.hpp"
 
 namespace scaluq {
 template <Precision Prec, ExecutionSpace Space>
@@ -14,8 +16,7 @@ DensityMatrix<Prec, Space>::DensityMatrix(std::uint64_t n_qubits)
 }
 
 template <Precision Prec, ExecutionSpace Space>
-DensityMatrix<Prec, Space>::DensityMatrix(Kokkos::View<ComplexType**, ExecutionSpaceType> view,
-                                          bool is_hermitian)
+DensityMatrix<Prec, Space>::DensityMatrix(RawView view, bool is_hermitian)
     : _n_qubits(std::bit_width(view.extent(0)) - 1),
       _dim(view.extent(0)),
       _is_hermitian(is_hermitian),
@@ -94,24 +95,14 @@ DensityMatrix<Prec, Space> DensityMatrix<Prec, Space>::copy() const {
     Kokkos::deep_copy(new_state._raw, this->_raw);
     return new_state;
 }
-// Cross-space deep_copy requires contiguous views with the same layout. Relay through
-// LayoutRight views in each memory space because DensityMatrix::_raw may use different
-// default layouts for host and device execution spaces.
 template <Precision Prec, ExecutionSpace Space>
 DensityMatrix<Prec, ExecutionSpace::Default> DensityMatrix<Prec, Space>::copy_to_default_space()
     const {
     auto new_state =
         DensityMatrix<Prec, ExecutionSpace::Default>::uninitialized_state(this->_n_qubits);
     new_state._is_hermitian = this->_is_hermitian;
-    Kokkos::View<ComplexType**, Kokkos::LayoutRight, internal::SpaceType<Space>>
-        source_contiguous("source_contiguous", this->_dim, this->_dim);
-    Kokkos::deep_copy(source_contiguous, this->_raw);
-    Kokkos::View<ComplexType**,
-                 Kokkos::LayoutRight,
-                 internal::SpaceType<ExecutionSpace::Default>>
-        destination_contiguous("destination_contiguous", this->_dim, this->_dim);
-    Kokkos::deep_copy(destination_contiguous, source_contiguous);
-    Kokkos::deep_copy(new_state._raw, destination_contiguous);
+    // _raw is LayoutRight in every space, so a direct cross-space deep_copy is valid.
+    Kokkos::deep_copy(new_state._raw, this->_raw);
     return new_state;
 }
 template <Precision Prec, ExecutionSpace Space>
@@ -119,15 +110,7 @@ DensityMatrix<Prec, ExecutionSpace::Host> DensityMatrix<Prec, Space>::copy_to_ho
     auto new_state =
         DensityMatrix<Prec, ExecutionSpace::Host>::uninitialized_state(this->_n_qubits);
     new_state._is_hermitian = this->_is_hermitian;
-    Kokkos::View<ComplexType**, Kokkos::LayoutRight, internal::SpaceType<Space>>
-        source_contiguous("source_contiguous", this->_dim, this->_dim);
-    Kokkos::deep_copy(source_contiguous, this->_raw);
-    Kokkos::View<ComplexType**,
-                 Kokkos::LayoutRight,
-                 internal::SpaceType<ExecutionSpace::Host>>
-        destination_contiguous("destination_contiguous", this->_dim, this->_dim);
-    Kokkos::deep_copy(destination_contiguous, source_contiguous);
-    Kokkos::deep_copy(new_state._raw, destination_contiguous);
+    Kokkos::deep_copy(new_state._raw, this->_raw);
     return new_state;
 }
 
@@ -173,7 +156,8 @@ void DensityMatrix<Prec, Space>::load(const StateVector<Prec, Space>& other) {
     this->_is_hermitian = true;
     Kokkos::parallel_for(
         "load_from_StateVector",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
+        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
+                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
             {0, 0}, {this->_dim, this->_dim}),
         KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) {
             _raw(i, j) = other._raw(i) * internal::conj(other._raw(j));
@@ -187,8 +171,7 @@ template <Precision Prec, ExecutionSpace Space>
     state._n_qubits = n_qubits;
     state._dim = 1ULL << n_qubits;
     state._is_hermitian = false;
-    state._raw = Kokkos::View<ComplexType**, ExecutionSpaceType>(
-        Kokkos::ViewAllocateWithoutInitializing("state"), state._dim, state._dim);
+    state._raw = RawView(Kokkos::ViewAllocateWithoutInitializing("state"), state._dim, state._dim);
     return state;
 }
 
@@ -205,7 +188,8 @@ void DensityMatrix<Prec, Space>::set_zero_state() {
     this->_is_hermitian = true;
     Kokkos::parallel_for(
         "set_zero_state",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
+        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
+                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
             {0, 0}, {this->_dim, this->_dim}),
         KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) { _raw(i, j) = (i == 0 && j == 0); });
 }
@@ -225,7 +209,8 @@ void DensityMatrix<Prec, Space>::set_computational_basis(std::uint64_t basis) {
     this->_is_hermitian = true;
     Kokkos::parallel_for(
         "set_computational_basis",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
+        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
+                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
             {0, 0}, {this->_dim, this->_dim}),
         KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) {
             _raw(i, j) = (i == basis && j == basis);
@@ -241,11 +226,14 @@ void DensityMatrix<Prec, Space>::set_Haar_random_state(std::optional<std::uint64
 
 template <Precision Prec, ExecutionSpace Space>
 StdComplex DensityMatrix<Prec, Space>::get_trace() const {
-    ComplexType trace;
+    using Accum = internal::DeviceReductionFloat<Space>;
+    Kokkos::complex<Accum> trace;
     Kokkos::parallel_reduce(
         "get_trace",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, ComplexType & tmp) { tmp += _raw(i, i); },
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Kokkos::complex<Accum>& tmp) {
+            tmp += internal::to_reduction_complex<Accum>(_raw(i, i));
+        },
         trace);
     return StdComplex(static_cast<double>(trace.real()), static_cast<double>(trace.imag()));
 }
@@ -303,10 +291,15 @@ DensityMatrix<Prec, Space> DensityMatrix<Prec, Space>::get_partial_trace(
 
 template <Precision Prec, ExecutionSpace Space>
 void DensityMatrix<Prec, Space>::normalize() {
-    const ComplexType trace(this->get_trace());
+    const auto value = get_trace();
+    if (!std::isfinite(value.real()) || !std::isfinite(value.imag()) || value == StdComplex(0.)) {
+        throw std::invalid_argument("Cannot normalize a matrix with non-finite or zero trace.");
+    }
+    const ComplexType trace(value);
     Kokkos::parallel_for(
         "normalize",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
+        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
+                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
             {0, 0}, {this->_dim, this->_dim}),
         KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) { _raw(i, j) /= trace; });
 }
@@ -318,13 +311,15 @@ double DensityMatrix<Prec, Space>::get_purity() const {
             "DensityMatrix::get_purity: Purity is only defined for hermitian "
             "density matrices.");
     }
-    FloatType purity{0.0f};
+    using Accum = internal::DeviceReductionFloat<Space>;
+    Accum purity{0.0f};
     Kokkos::parallel_reduce(
         "get_purity",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
+        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
+                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
             {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j, FloatType & tmp) {
-            tmp += internal::squared_norm(_raw(i, j));
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j, Accum& tmp) {
+            tmp += static_cast<Accum>(internal::squared_norm(_raw(i, j)));
         },
         purity);
     return static_cast<double>(purity);
@@ -341,13 +336,14 @@ double DensityMatrix<Prec, Space>::get_zero_probability(std::uint64_t target_qub
             "DensityMatrix::get_zero_probability: Zero probability is only defined for hermitian "
             "density matrices.");
     }
-    FloatType zero_prob{0.0f};
+    using Accum = internal::DeviceReductionFloat<Space>;
+    Accum zero_prob{0.0f};
     Kokkos::parallel_reduce(
         "get_zero_probability",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim >> 1),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, FloatType & internal_sum) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Accum& internal_sum) {
             std::uint64_t basis = internal::insert_zero_to_basis_index(i, target_qubit_index);
-            internal_sum += _raw(basis, basis).real();
+            internal_sum += static_cast<Accum>(_raw(basis, basis).real());
         },
         zero_prob);
     return static_cast<double>(zero_prob);
@@ -381,21 +377,22 @@ double DensityMatrix<Prec, Space>::get_marginal_probability(
         }
     }
 
-    FloatType sum{0.0f};
+    using Accum = internal::DeviceReductionFloat<Space>;
+    Accum sum{0.0f};
     auto d_target_index = internal::convert_vector_to_view<std::uint64_t, Space>(target_index);
     auto d_target_value = internal::convert_vector_to_view<std::uint64_t, Space>(target_value);
 
     Kokkos::parallel_reduce(
         "marginal_prob",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim >> target_index.size()),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, FloatType & lsum) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Accum& lsum) {
             std::uint64_t basis = i;
             for (std::uint64_t cursor = 0; cursor < d_target_index.size(); cursor++) {
                 std::uint64_t insert_index = d_target_index(cursor);
                 basis = internal::insert_zero_to_basis_index(basis, insert_index);
                 basis |= d_target_value(cursor) << insert_index;
             }
-            lsum += _raw(basis, basis).real();
+            lsum += static_cast<Accum>(_raw(basis, basis).real());
         },
         sum);
 
@@ -410,58 +407,12 @@ std::vector<std::uint64_t> DensityMatrix<Prec, Space>::sampling(
             "DensityMatrix::sampling: Sampling is only defined for hermitian density matrices.");
     }
 
-    Kokkos::View<FloatType*, internal::SpaceType<Space>> stacked_prob("prob", _dim + 1);
-    Kokkos::parallel_scan(
-        "sampling (compute stacked prob)",
-        Kokkos::RangePolicy<internal::SpaceType<Space>>(0, _dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, FloatType & update, const bool final) {
-            update += this->_raw(i, i).real();
-            if (final) {
-                stacked_prob[i + 1] = update;
-            }
-        });
-
-    internal::RandomSource<internal::SpaceType<Space>> rand_src(internal::resolve_seed(seed));
-    std::vector<std::uint64_t> result(sampling_count);
-    std::vector<std::uint64_t> todo(sampling_count);
-    std::iota(todo.begin(), todo.end(), 0);
-    for (std::uint32_t round = 0; !todo.empty(); ++round) {
-        std::size_t todo_count = todo.size();
-        const std::uint32_t stream = internal::random_stream_sampling(round);
-        Kokkos::View<std::uint64_t*, internal::SpaceType<Space>> result_buf(
-            Kokkos::ViewAllocateWithoutInitializing("result_buf"), todo_count);
-        Kokkos::parallel_for(
-            "sampling (choose)",
-            Kokkos::RangePolicy<internal::SpaceType<Space>>(0, todo_count),
-            KOKKOS_LAMBDA(std::uint64_t i) {
-                auto rand_gen = rand_src.get(i, stream);
-                FloatType r = internal::uniform01<FloatType>(rand_gen);
-                std::uint64_t lo = 0, hi = stacked_prob.size();
-                while (hi - lo > 1) {
-                    std::uint64_t mid = (lo + hi) / 2;
-                    if (stacked_prob[mid] > r) {
-                        hi = mid;
-                    } else {
-                        lo = mid;
-                    }
-                }
-                result_buf[i] = lo;
-                rand_src.release(rand_gen);
-            });
-        auto result_buf_host = internal::convert_view_to_vector<std::uint64_t, Space>(result_buf);
-        // Especially for F16 and BF16, sampling sometimes fails with result == _dim.
-        // In this case, re-sampling is performed.
-        std::vector<std::uint64_t> next_todo;
-        for (std::size_t i = 0; i < todo_count; i++) {
-            if (result_buf_host[i] == _dim) {
-                next_todo.push_back(todo[i]);
-            } else {
-                result[todo[i]] = result_buf_host[i];
-            }
-        }
-        todo.swap(next_todo);
-    }
-    return result;
+    const auto matrix = _raw;
+    using Accum = internal::DeviceReductionFloat<Space>;
+    return internal::sample_probabilities<Space>(
+        1, _dim, sampling_count, seed, KOKKOS_LAMBDA(std::uint64_t, std::uint64_t i) {
+            return static_cast<Accum>(matrix(i, i).real());
+        })[0];
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -471,14 +422,15 @@ double DensityMatrix<Prec, Space>::get_computational_basis_entropy() const {
             "DensityMatrix::get_computational_basis_entropy: Computational basis entropy is only "
             "defined for hermitian density matrices.");
     }
-    FloatType entropy{0.0f};
+    using Accum = internal::DeviceReductionFloat<Space>;
+    Accum entropy{0.0f};
     Kokkos::parallel_reduce(
         "computational_basis_entropy",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, FloatType & lsum) {
-            FloatType prob = _raw(i, i).real();
-            if (prob > FloatType(0.0f)) {
-                lsum += -prob * internal::log2(prob);
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Accum& lsum) {
+            const FloatType prob = _raw(i, i).real();
+            if (prob > FloatType{0.0f}) {
+                lsum += static_cast<Accum>(-prob * internal::log2(prob));
             }
         },
         entropy);
@@ -499,7 +451,8 @@ void DensityMatrix<Prec, Space>::add_density_matrix_with_coef(StdComplex coef,
     const ComplexType c(coef);
     Kokkos::parallel_for(
         "add_density_matrix_with_coef",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
+        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
+                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
             {0, 0}, {this->_dim, this->_dim}),
         KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) {
             _raw(i, j) += c * other._raw(i, j);
@@ -514,7 +467,8 @@ void DensityMatrix<Prec, Space>::multiply_coef(StdComplex coef) {
     const ComplexType c(coef);
     Kokkos::parallel_for(
         "multiply_coef",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
+        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
+                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
             {0, 0}, {this->_dim, this->_dim}),
         KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) { _raw(i, j) *= c; });
 }
