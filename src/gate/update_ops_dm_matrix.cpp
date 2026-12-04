@@ -206,6 +206,65 @@ void dm_apply_large_matrix_batched(std::uint64_t target_mask,
     Kokkos::fence();
 }
 
+template <class Rows, class ScratchLevel>
+void dm_launch_large_matrix(const char* label,
+                            const DmTeamLayout& lay,
+                            const DmBlockIndexer& idx,
+                            std::uint64_t log_n,
+                            const Kokkos::View<std::uint64_t*, ExecSpace>& off,
+                            const RawView& raw,
+                            const Rows& rows,
+                            ScratchLevel level) {
+    const std::uint64_t n = 1ULL << log_n, nn = n * n;
+    const std::uint64_t lb = lay.log_bpt, nm = n - 1;
+    Kokkos::parallel_for(
+        label,
+        TeamPolicy(lay.league, Kokkos::AUTO)
+            .set_scratch_size(level, Kokkos::PerTeam(lay.total_bytes)),
+        KOKKOS_LAMBDA(const Member& team) {
+            Scratch1D cur(team.team_scratch(level), nn << lb);
+            Scratch1D nxt(team.team_scratch(level), nn << lb);
+            const DmTeamBlocks blk(team, level, idx, lb);
+            const std::uint64_t L = kPackBlocks ? lb : 0, bm = (1ULL << L) - 1;
+            const std::uint64_t nb = blk.nb, work = nn << L;
+            team.team_barrier();
+
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, work), [&](std::uint64_t e) {
+                const std::uint64_t b = e & bm;
+                if (b >= nb) return;
+                const std::uint64_t j = (e >> L) & nm, i = e >> (L + log_n);
+                cur(e) = raw(blk.rb(b) ^ off(i), blk.cb(b) ^ off(j));
+            });
+            team.team_barrier();
+            // nxt = U · cur  (blocks whose rows are active)
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, work), [&](std::uint64_t e) {
+                const std::uint64_t b = e & bm;
+                if (b >= nb) return;
+                const std::uint64_t j = (e >> L) & nm, i = e >> (L + log_n);
+                nxt(e) =
+                    (blk.flags(b) & 1)
+                        ? rows.template row_dot<false>(
+                              i,
+                              [&](std::uint64_t k) { return cur((((k << log_n) | j) << L) | b); })
+                        : cur(e);
+            });
+            team.team_barrier();
+            // ρ block = nxt · U†  (blocks whose columns are active):
+            // (nxt U†)(i, j) = Σ_k conj(U(j, k)) nxt(i, k)
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, work), [&](std::uint64_t e) {
+                const std::uint64_t b = e & bm;
+                if (b >= nb) return;
+                const std::uint64_t j = (e >> L) & nm, i = e >> (L + log_n);
+                raw(blk.rb(b) ^ off(i), blk.cb(b) ^ off(j)) =
+                    (blk.flags(b) & 2)
+                        ? rows.template row_dot<true>(
+                              j,
+                              [&](std::uint64_t k) { return nxt((((i << log_n) | k) << L) | b); })
+                        : nxt(e);
+            });
+        });
+}
+
 template <class Rows>
 void dm_apply_large_matrix(const char* label,
                            std::uint64_t target_mask,
@@ -222,70 +281,22 @@ void dm_apply_large_matrix(const char* label,
         dm_apply_large_matrix_batched(target_mask, control_mask, control_value_mask, rows, dm);
         return;
     }
-    const std::uint64_t lb = lay.log_bpt, nm = n - 1;
     const int level = lay.level;
     const auto off = dm_block_offsets(target_mask);
     const RawView raw = dm._raw;
-    // Metal requires an address space known at compile time for the scratch pointer.
-    const auto launch = [&](auto level) {
-        Kokkos::parallel_for(
-            label,
-            TeamPolicy(lay.league, Kokkos::AUTO)
-                .set_scratch_size(level, Kokkos::PerTeam(lay.total_bytes)),
-            KOKKOS_LAMBDA(const Member& team) {
-                Scratch1D cur(team.team_scratch(level), nn << lb);
-                Scratch1D nxt(team.team_scratch(level), nn << lb);
-                const DmTeamBlocks blk(team, level, idx, lb);
-                const std::uint64_t L = kPackBlocks ? lb : 0, bm = (1ULL << L) - 1;
-                const std::uint64_t nb = blk.nb, work = nn << L;
-                team.team_barrier();
-
-                Kokkos::parallel_for(Kokkos::TeamThreadRange(team, work), [&](std::uint64_t e) {
-                    const std::uint64_t b = e & bm;
-                    if (b >= nb) return;
-                    const std::uint64_t j = (e >> L) & nm, i = e >> (L + log_n);
-                    cur(e) = raw(blk.rb(b) ^ off(i), blk.cb(b) ^ off(j));
-                });
-                team.team_barrier();
-                // nxt = U · cur  (blocks whose rows are active)
-                Kokkos::parallel_for(Kokkos::TeamThreadRange(team, work), [&](std::uint64_t e) {
-                    const std::uint64_t b = e & bm;
-                    if (b >= nb) return;
-                    const std::uint64_t j = (e >> L) & nm, i = e >> (L + log_n);
-                    nxt(e) = (blk.flags(b) & 1) ? rows.template row_dot<false>(
-                                                      i,
-                                                      [&](std::uint64_t k) {
-                                                          return cur((((k << log_n) | j) << L) | b);
-                                                      })
-                                                : cur(e);
-                });
-                team.team_barrier();
-                // ρ block = nxt · U†  (blocks whose columns are active):
-                // (nxt U†)(i, j) = Σ_k conj(U(j, k)) nxt(i, k)
-                Kokkos::parallel_for(Kokkos::TeamThreadRange(team, work), [&](std::uint64_t e) {
-                    const std::uint64_t b = e & bm;
-                    if (b >= nb) return;
-                    const std::uint64_t j = (e >> L) & nm, i = e >> (L + log_n);
-                    raw(blk.rb(b) ^ off(i), blk.cb(b) ^ off(j)) =
-                        (blk.flags(b) & 2) ? rows.template row_dot<true>(
-                                                 j,
-                                                 [&](std::uint64_t k) {
-                                                     return nxt((((i << log_n) | k) << L) | b);
-                                                 })
-                                           : nxt(e);
-                });
-            });
-    };
 #ifdef SCALUQ_SYCL_ACPP
     if constexpr (Space == ExecutionSpace::Default) {
+        // Metal requires an address space known at compile time for the scratch pointer.
         if (level == 0)
-            launch(std::integral_constant<int, 0>{});
+            dm_launch_large_matrix(
+                label, lay, idx, log_n, off, raw, rows, std::integral_constant<int, 0>{});
         else
-            launch(std::integral_constant<int, 1>{});
+            dm_launch_large_matrix(
+                label, lay, idx, log_n, off, raw, rows, std::integral_constant<int, 1>{});
         return;
     }
 #endif
-    launch(level);
+    dm_launch_large_matrix(label, lay, idx, log_n, off, raw, rows, level);
 }
 
 // ρ → c·ρ + Σ_k K_k ρ K_k†, all blocks of the operand qubits (uncontrolled). The block, one
