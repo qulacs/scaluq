@@ -31,7 +31,7 @@ autoapi_options = [
     "imported-members",
 ]
 
-autodoc_typehints = "description"
+autodoc_typehints = "signature"
 
 myst_enable_extensions = [
     "amsmath",
