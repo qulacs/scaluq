@@ -1,3 +1,4 @@
+#include <bit>
 #include <scaluq/gate/gate_matrix.hpp>
 
 #ifndef SCALUQ_STATIC_ANALYSIS
@@ -270,11 +271,13 @@ SparseMatrixGateImpl<Prec, Space>::SparseMatrixGateImpl(std::uint64_t target_mas
       num_nnz(mat.nonZeros()) {}
 template <Precision Prec, ExecutionSpace Space>
 std::shared_ptr<const GateBase<Prec>> SparseMatrixGateImpl<Prec, Space>::get_inverse() const {
-    const ComplexMatrix mat = get_matrix();
-    if (mat.rows() <= 0 || mat.rows() != mat.cols()) {
+    const auto target_count = std::popcount(this->_target_mask);
+    if (target_count >= 64 || _matrix._rows != (std::uint64_t{1} << target_count) ||
+        _matrix._cols != _matrix._rows) {
         throw std::runtime_error(
-            "SparseMatrixGate::get_inverse(): matrix must be non-empty and square.");
+            "SparseMatrixGate::get_inverse(): matrix dimensions must match the number of targets.");
     }
+    const ComplexMatrix mat = get_matrix();
     if (!mat.allFinite()) {
         throw std::runtime_error(
             "SparseMatrixGate::get_inverse(): matrix contains non-finite values.");

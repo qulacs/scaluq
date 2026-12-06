@@ -129,6 +129,11 @@ TYPED_TEST(GateTest, SparseMatrixInverseChecksInvertibility) {
         static_cast<void>(
             gate::SparseMatrix<Prec, Space>({0}, SparseComplexMatrix(2, 3))->get_inverse()),
         std::runtime_error);
+    const ComplexMatrix wrong_dimension = ComplexMatrix::Identity(4, 4);
+    EXPECT_THROW(
+        static_cast<void>(
+            gate::SparseMatrix<Prec, Space>({0}, wrong_dimension.sparseView())->get_inverse()),
+        std::runtime_error);
     ComplexMatrix inf_matrix = ComplexMatrix::Identity(2, 2);
     inf_matrix(0, 0) = std::numeric_limits<double>::infinity();
     EXPECT_THROW(static_cast<void>(
