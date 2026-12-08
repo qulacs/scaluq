@@ -137,6 +137,15 @@ public:
                               const std::map<std::string, double>& parameters = {},
                               std::optional<std::uint64_t> seed = std::nullopt) const;
     template <ExecutionSpace Space>
+    void update_quantum_state(DensityMatrix<Prec, Space>& state,
+                              const std::map<std::string, double>& parameters = {},
+                              std::optional<std::uint64_t> seed = std::nullopt) const;
+    template <ExecutionSpace Space>
+    void update_quantum_state(DensityMatrix<Prec, Space>& state,
+                              ClassicalRegister& classical_register,
+                              const std::map<std::string, double>& parameters = {},
+                              std::optional<std::uint64_t> seed = std::nullopt) const;
+    template <ExecutionSpace Space>
     void update_quantum_state(StateVectorBatched<Prec, Space>& states,
                               const std::map<std::string, std::vector<double>>& parameters = {},
                               std::optional<std::uint64_t> seed = std::nullopt) const;
@@ -192,6 +201,7 @@ public:
         const std::map<std::string, double>& parameters = {},
         std::optional<std::uint64_t> seed = std::nullopt) const;
 
+    // Gradients require deterministic unitary gates and Hermitian rotation generators.
     template <ExecutionSpace Space>
     std::unordered_map<std::string, double> compute_expectation_gradient_backprop(
         StateVector<Prec, Space>& state,
@@ -263,6 +273,49 @@ void update_circuit_state(const Circuit<Prec>& circuit,
 
 template <Precision Prec, ExecutionSpace Space>
 void update_circuit_state(const Circuit<Prec>& circuit,
+                          DensityMatrix<Prec, Space>* state,
+                          ClassicalRegisterVariant classical_register,
+                          const CircuitParameterVariant& parameter_arg,
+                          std::optional<std::uint64_t> seed,
+                          const nb::kwargs& kwargs) {
+    CircuitSingleParameters parameters;
+    if (const auto* value = std::get_if<CircuitSingleParameters>(&parameter_arg)) {
+        parameters = *value;
+    } else if (const auto* value = std::get_if<CircuitBatchedParameters>(&parameter_arg)) {
+        if (!value->empty()) {
+            throw std::runtime_error(
+                "Circuit::update_quantum_state(): DensityMatrix requires dict[str, float] "
+                "parameters.");
+        }
+    }
+    for (auto&& [key, param] : kwargs) {
+        if (!std::holds_alternative<std::monostate>(parameter_arg)) {
+            throw std::runtime_error(
+                "Circuit::update_quantum_state(): parameters were specified both as dict and "
+                "kwargs.");
+        }
+        parameters[nb::cast<std::string>(key)] = nb::cast<double>(param);
+    }
+
+    std::visit(
+        Overloaded{[&](std::monostate) {
+                       circuit.template update_quantum_state<Space>(
+                           *state, parameters, seed.value_or(std::random_device{}()));
+                   },
+                   [&](ClassicalRegister* reg) {
+                       circuit.template update_quantum_state<Space>(
+                           *state, *reg, parameters, seed.value_or(std::random_device{}()));
+                   },
+                   [&](ClassicalRegisterBatched*) {
+                       throw std::runtime_error(
+                           "Circuit::update_quantum_state(): ClassicalRegisterBatched cannot be "
+                           "used with DensityMatrix.");
+                   }},
+        classical_register);
+}
+
+template <Precision Prec, ExecutionSpace Space>
+void update_circuit_state(const Circuit<Prec>& circuit,
                           StateVectorBatched<Prec, Space>* states,
                           ClassicalRegisterVariant classical_register,
                           const CircuitParameterVariant& parameter_arg,
@@ -309,7 +362,7 @@ void register_circuit_update_quantum_state(nb::class_<Circuit<Prec>>& c) {
     using namespace nb::literals;
 
     constexpr const char* update_signature =
-        "def update_quantum_state(self, state: StateVector | StateVectorBatched, "
+        "def update_quantum_state(self, state: StateVector | StateVectorBatched | DensityMatrix, "
         "*, params: Mapping[str, float] | Mapping[str, Sequence[float]] | None = None, "
         "classical_register: scaluq.scaluq_core.ClassicalRegister | "
         "scaluq.scaluq_core.ClassicalRegisterBatched | None = None, seed: int | None = "
@@ -320,7 +373,10 @@ void register_circuit_update_quantum_state(nb::class_<Circuit<Prec>>& c) {
             .desc(
                 "Parameters can be passed as a dict or keyword arguments. For batched states, "
                 "parameter values must be sequences with length equal to batch size.")
-            .arg("state", "StateVector | StateVectorBatched", "State vector to be updated.")
+            .arg("state",
+                 "StateVector | StateVectorBatched | DensityMatrix",
+                 "State to be updated. A DensityMatrix is updated as ρ → UρU†; probabilistic "
+                 "gates act as the corresponding mixture.")
             .arg("params",
                  "Mapping[str, float] | Mapping[str, Sequence[float]] | None",
                  "Parameter dictionary. Use float values for `StateVector` and sequences for "
@@ -420,6 +476,32 @@ void register_circuit_space_bindings(nb::class_<Circuit<Prec>>& c) {
             "parametric gate, give parameter values as \"name=value\" in kwargs.")
         .def(
             "update_quantum_state",
+            [](const Circuit<Prec>& circuit,
+               DensityMatrix<Prec, Space>& state,
+               const std::map<std::string, double>& parameters,
+               std::optional<std::uint64_t> seed) {
+                circuit.update_quantum_state(state, parameters, seed);
+            },
+            "state"_a,
+            "params"_a,
+            "seed"_a = std::nullopt,
+            "Apply the circuit to a DensityMatrix with a parameter dictionary.")
+        .def(
+            "update_quantum_state",
+            [](const Circuit<Prec>& circuit,
+               DensityMatrix<Prec, Space>& state,
+               ClassicalRegister& classical_register,
+               const std::map<std::string, double>& parameters,
+               std::optional<std::uint64_t> seed) {
+                circuit.update_quantum_state(state, classical_register, parameters, seed);
+            },
+            "state"_a,
+            "classical_register"_a,
+            "params"_a = std::map<std::string, double>{},
+            "seed"_a = std::nullopt,
+            "Apply the circuit to a DensityMatrix with a classical register.")
+        .def(
+            "update_quantum_state",
             [&](const Circuit<Prec>& circuit,
                 StateVectorBatched<Prec, Space>& states,
                 nb::kwargs kwargs) {
@@ -507,7 +589,8 @@ void register_circuit_space_bindings(nb::class_<Circuit<Prec>>& c) {
              &Circuit<Prec>::template compute_expectation_gradient<Space>,
              "observable"_a,
              "parameters"_a,
-             "Compute gradient of expectation value of observable using back propagation.")
+             "Compute gradient of expectation value using back propagation. Requires "
+             "deterministic unitary gates and Hermitian rotation generators.")
         .def("add_observable_rotation_gate",
              nb::overload_cast<const Operator<Prec, Space>&, double, std::int64_t>(
                  &Circuit<Prec>::template add_observable_rotation_gate<Space>),
@@ -554,8 +637,7 @@ void bind_circuit_circuit_hpp(nb::module_& m) {
                                      ">>> len(circuit.gate_list())",
                                      "1"})
                  .build_as_google_style()
-                 .c_str(),
-             nb::rv_policy::reference)
+                 .c_str())
         .def("n_gates",
              &Circuit<Prec>::n_gates,
              DocString()

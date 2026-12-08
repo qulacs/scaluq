@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <vector>
 
 #include "../operator/pauli_operator.hpp"
@@ -26,8 +27,20 @@ public:
     PauliOperator<Prec> pauli() const { return _pauli; };
     std::vector<std::uint64_t> pauli_id_list() const { return _pauli.pauli_id_list(); }
 
+    [[nodiscard]] GateType gate_type() const override { return GateType::Pauli; }
     std::shared_ptr<const GateBase<Prec>> get_inverse() const override {
-        return this->shared_from_this();
+        const auto coef = _pauli.coef();
+        if (!std::isfinite(coef.real()) || !std::isfinite(coef.imag()) || coef == StdComplex(0.)) {
+            throw std::runtime_error("Pauli gate inverse requires a finite nonzero coefficient.");
+        }
+        auto inverse_pauli = _pauli;
+        inverse_pauli.set_coef(1. / coef);
+        const auto inverse_coef = inverse_pauli.coef();
+        if (!std::isfinite(inverse_coef.real()) || !std::isfinite(inverse_coef.imag())) {
+            throw std::runtime_error("Pauli gate inverse coefficient is not representable.");
+        }
+        return std::make_shared<const PauliGateImpl<Prec>>(
+            this->_control_mask, this->_control_value_mask, inverse_pauli);
     }
     ComplexMatrix get_matrix() const override { return this->_pauli.get_matrix(); }
 
@@ -82,6 +95,7 @@ public:
     std::vector<std::uint64_t> pauli_id_list() const { return _pauli.pauli_id_list(); }
     double angle() const { return static_cast<double>(_angle); }
 
+    [[nodiscard]] GateType gate_type() const override { return GateType::PauliRotation; }
     std::shared_ptr<const GateBase<Prec>> get_inverse() const override {
         return std::make_shared<const PauliRotationGateImpl<Prec>>(
             this->_control_mask, this->_control_value_mask, _pauli, -_angle);
@@ -137,32 +151,18 @@ void bind_gate_gate_pauli_hpp(nb::module_& m, nb::class_<Gate<Prec>>& gate_base_
         "Specific class of multi-qubit pauli gate, which applies single-qubit Pauli "
         "gate to "
         "each of qubit.")
-        .def(
-            "pauli",
-            [](const PauliGate<Prec>& gate) { return gate->pauli(); },
-            nb::rv_policy::reference)
-        .def(
-            "pauli_id_list",
-            [](const PauliGate<Prec>& gate) { return gate->pauli_id_list(); },
-            nb::rv_policy::reference);
+        .def("pauli", [](const PauliGate<Prec>& gate) { return gate->pauli(); })
+        .def("pauli_id_list", [](const PauliGate<Prec>& gate) { return gate->pauli_id_list(); });
     bind_specific_gate<PauliRotationGate<Prec>, Prec>(
         m,
         gate_base_def,
         "PauliRotationGate",
         "Specific class of multi-qubit pauli-rotation gate, represented as "
         "$e^{-i\\frac{\\theta}{2}P}$.")
-        .def(
-            "pauli",
-            [](const PauliRotationGate<Prec>& gate) { return gate->pauli(); },
-            nb::rv_policy::reference)
-        .def(
-            "pauli_id_list",
-            [](const PauliRotationGate<Prec>& gate) { return gate->pauli_id_list(); },
-            nb::rv_policy::reference)
-        .def(
-            "angle",
-            [](const PauliRotationGate<Prec>& gate) { return gate->angle(); },
-            nb::rv_policy::reference);
+        .def("pauli", [](const PauliRotationGate<Prec>& gate) { return gate->pauli(); })
+        .def("pauli_id_list",
+             [](const PauliRotationGate<Prec>& gate) { return gate->pauli_id_list(); })
+        .def("angle", [](const PauliRotationGate<Prec>& gate) { return gate->angle(); });
 }
 }  // namespace internal
 #endif

@@ -2,6 +2,8 @@
 #include <scaluq/state/density_matrix.hpp>
 #include <scaluq/util/math.hpp>
 
+#include "sampling.hpp"
+
 namespace scaluq {
 template <Precision Prec, ExecutionSpace Space>
 DensityMatrix<Prec, Space>::DensityMatrix(std::uint64_t n_qubits)
@@ -223,11 +225,13 @@ void DensityMatrix<Prec, Space>::set_Haar_random_state(std::optional<std::uint64
 
 template <Precision Prec, ExecutionSpace Space>
 StdComplex DensityMatrix<Prec, Space>::get_trace() const {
-    ComplexType trace;
+    Kokkos::complex<double> trace;
     Kokkos::parallel_reduce(
         "get_trace",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, ComplexType & tmp) { tmp += _raw(i, i); },
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Kokkos::complex<double> & tmp) {
+            tmp += internal::to_complex_double(_raw(i, i));
+        },
         trace);
     return StdComplex(static_cast<double>(trace.real()), static_cast<double>(trace.imag()));
 }
@@ -285,7 +289,11 @@ DensityMatrix<Prec, Space> DensityMatrix<Prec, Space>::get_partial_trace(
 
 template <Precision Prec, ExecutionSpace Space>
 void DensityMatrix<Prec, Space>::normalize() {
-    const ComplexType trace(this->get_trace());
+    const auto value = get_trace();
+    if (!std::isfinite(value.real()) || !std::isfinite(value.imag()) || value == StdComplex(0.)) {
+        throw std::invalid_argument("Cannot normalize a matrix with non-finite or zero trace.");
+    }
+    const ComplexType trace(value);
     Kokkos::parallel_for(
         "normalize",
         Kokkos::MDRangePolicy<internal::SpaceType<Space>,
@@ -301,14 +309,14 @@ double DensityMatrix<Prec, Space>::get_purity() const {
             "DensityMatrix::get_purity: Purity is only defined for hermitian "
             "density matrices.");
     }
-    FloatType purity{0.0f};
+    double purity{0.0f};
     Kokkos::parallel_reduce(
         "get_purity",
         Kokkos::MDRangePolicy<internal::SpaceType<Space>,
                               Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
             {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j, FloatType & tmp) {
-            tmp += internal::squared_norm(_raw(i, j));
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j, double& tmp) {
+            tmp += static_cast<double>(internal::squared_norm(_raw(i, j)));
         },
         purity);
     return static_cast<double>(purity);
@@ -325,13 +333,13 @@ double DensityMatrix<Prec, Space>::get_zero_probability(std::uint64_t target_qub
             "DensityMatrix::get_zero_probability: Zero probability is only defined for hermitian "
             "density matrices.");
     }
-    FloatType zero_prob{0.0f};
+    double zero_prob{0.0f};
     Kokkos::parallel_reduce(
         "get_zero_probability",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim >> 1),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, FloatType & internal_sum) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, double& internal_sum) {
             std::uint64_t basis = internal::insert_zero_to_basis_index(i, target_qubit_index);
-            internal_sum += _raw(basis, basis).real();
+            internal_sum += static_cast<double>(_raw(basis, basis).real());
         },
         zero_prob);
     return static_cast<double>(zero_prob);
@@ -365,21 +373,21 @@ double DensityMatrix<Prec, Space>::get_marginal_probability(
         }
     }
 
-    FloatType sum{0.0f};
+    double sum{0.0f};
     auto d_target_index = internal::convert_vector_to_view<std::uint64_t, Space>(target_index);
     auto d_target_value = internal::convert_vector_to_view<std::uint64_t, Space>(target_value);
 
     Kokkos::parallel_reduce(
         "marginal_prob",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim >> target_index.size()),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, FloatType & lsum) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, double& lsum) {
             std::uint64_t basis = i;
             for (std::uint64_t cursor = 0; cursor < d_target_index.size(); cursor++) {
                 std::uint64_t insert_index = d_target_index(cursor);
                 basis = internal::insert_zero_to_basis_index(basis, insert_index);
                 basis |= d_target_value(cursor) << insert_index;
             }
-            lsum += _raw(basis, basis).real();
+            lsum += static_cast<double>(_raw(basis, basis).real());
         },
         sum);
 
@@ -394,58 +402,11 @@ std::vector<std::uint64_t> DensityMatrix<Prec, Space>::sampling(
             "DensityMatrix::sampling: Sampling is only defined for hermitian density matrices.");
     }
 
-    Kokkos::View<FloatType*, internal::SpaceType<Space>> stacked_prob("prob", _dim + 1);
-    Kokkos::parallel_scan(
-        "sampling (compute stacked prob)",
-        Kokkos::RangePolicy<internal::SpaceType<Space>>(0, _dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, FloatType & update, const bool final) {
-            update += this->_raw(i, i).real();
-            if (final) {
-                stacked_prob[i + 1] = update;
-            }
-        });
-
-    Kokkos::Random_XorShift64_Pool<internal::SpaceType<Space>> rand_pool(
-        internal::resolve_seed(seed));
-    std::vector<std::uint64_t> result(sampling_count);
-    std::vector<std::uint64_t> todo(sampling_count);
-    std::iota(todo.begin(), todo.end(), 0);
-    while (!todo.empty()) {
-        std::size_t todo_count = todo.size();
-        Kokkos::View<std::uint64_t*, internal::SpaceType<Space>> result_buf(
-            Kokkos::ViewAllocateWithoutInitializing("result_buf"), todo_count);
-        Kokkos::parallel_for(
-            "sampling (choose)",
-            Kokkos::RangePolicy<internal::SpaceType<Space>>(0, todo_count),
-            KOKKOS_LAMBDA(std::uint64_t i) {
-                auto rand_gen = rand_pool.get_state();
-                FloatType r = static_cast<FloatType>(rand_gen.drand(0., 1.));
-                std::uint64_t lo = 0, hi = stacked_prob.size();
-                while (hi - lo > 1) {
-                    std::uint64_t mid = (lo + hi) / 2;
-                    if (stacked_prob[mid] > r) {
-                        hi = mid;
-                    } else {
-                        lo = mid;
-                    }
-                }
-                result_buf[i] = lo;
-                rand_pool.free_state(rand_gen);
-            });
-        auto result_buf_host = internal::convert_view_to_vector<std::uint64_t, Space>(result_buf);
-        // Especially for F16 and BF16, sampling sometimes fails with result == _dim.
-        // In this case, re-sampling is performed.
-        std::vector<std::uint64_t> next_todo;
-        for (std::size_t i = 0; i < todo_count; i++) {
-            if (result_buf_host[i] == _dim) {
-                next_todo.push_back(todo[i]);
-            } else {
-                result[todo[i]] = result_buf_host[i];
-            }
-        }
-        todo.swap(next_todo);
-    }
-    return result;
+    const auto matrix = _raw;
+    return internal::sample_probabilities<Space>(
+        1, _dim, sampling_count, seed, KOKKOS_LAMBDA(std::uint64_t, std::uint64_t i) {
+            return static_cast<double>(matrix(i, i).real());
+        })[0];
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -455,14 +416,14 @@ double DensityMatrix<Prec, Space>::get_computational_basis_entropy() const {
             "DensityMatrix::get_computational_basis_entropy: Computational basis entropy is only "
             "defined for hermitian density matrices.");
     }
-    FloatType entropy{0.0f};
+    double entropy{0.0f};
     Kokkos::parallel_reduce(
         "computational_basis_entropy",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, FloatType & lsum) {
-            FloatType prob = _raw(i, i).real();
-            if (prob > FloatType(0.0f)) {
-                lsum += -prob * internal::log2(prob);
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, double& lsum) {
+            const FloatType prob = _raw(i, i).real();
+            if (prob > FloatType{0.0f}) {
+                lsum += static_cast<double>(-prob * internal::log2(prob));
             }
         },
         entropy);
