@@ -385,6 +385,10 @@ jobs:
           fi
           python -m pip install .
 
+      - name: Run Pauli matrix triplet regression test
+        if: ${{ matrix.device == 'cpu' }}
+        run: python python_test/test_pauli_matrix_triplets.py
+
       - name: Run / Test stub
         if: ${{ matrix.device == 'cpu' }}  # currently GPU runner is not supported
         run: |
