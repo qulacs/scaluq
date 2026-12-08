@@ -5,10 +5,12 @@ on:
   push:
     branches:
       - main  # For badge updates only. Actual checks are done via merge queue.
+  workflow_dispatch:
 
 jobs:
   library:
     name: Install Library
+    if: github.event_name != 'push'
     strategy:
       matrix:
         include:
@@ -214,6 +216,7 @@ jobs:
 
   python:
     name: Install Python package
+    if: github.event_name != 'push'
     strategy:
       matrix:
         include:
@@ -409,7 +412,7 @@ jobs:
   install-checks-passed:
     name: Install Checks Passed
     needs: [library, python]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
       - name: All checks passed
@@ -417,3 +420,12 @@ jobs:
           if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             exit 1
           fi
+
+  install-checks-passed-verify-main:
+    name: Install Checks Passed Verify main
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All checks passed
+        run: |
+          echo "For badge updates only. Actual checks are done via merge queue."
