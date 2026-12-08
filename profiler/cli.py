@@ -81,7 +81,7 @@ if __name__ == "__main__":
     try:
         detector = detector_module.Detector(args.precision)
         profile_spaces = detector.detect()
-    except (detector_module.UnsupportedPrecisionError, detector_module.UnsupportedSyclError) as e:
+    except detector_module.UnsupportedPrecisionError as e:
         print(f"Detector failed: {e}", file=sys.stderr)
         sys.exit(1)
 

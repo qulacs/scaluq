@@ -27,6 +27,7 @@ jobs:
             CMakeLists.txt
             script/configure
             python/**
+            profiler/**
             example_project/**
             pyproject.toml
             .github/workflows/install_pr.yml
