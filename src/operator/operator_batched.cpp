@@ -444,37 +444,40 @@ std::string OperatorBatched<internal::Prec, internal::Space>::to_string() const 
 }
 
 template <>
-OperatorBatched<internal::Prec, internal::Space>
-OperatorBatched<internal::Prec, internal::Space>::operator*(
-    const std::vector<StdComplex>& coef) const {
-    if (coef.size() != _row_ptr.extent(0) - 1) {
+OperatorBatched<internal::Prec, internal::Space>&
+OperatorBatched<internal::Prec, internal::Space>::operator*=(const std::vector<StdComplex>& coef) {
+    if (coef.size() != batch_size()) {
         throw std::runtime_error(
             "OperatorBatched::operator*: size of coef must be equal to batch size");
     }
     std::vector<ComplexType> tmp(coef.begin(), coef.end());
     auto coef_view = internal::convert_vector_to_view<ComplexType, internal::Space>(tmp);
-    OperatorBatched<internal::Prec, internal::Space> res = this->copy();
+    using TeamPolicy = Kokkos::TeamPolicy<ExecutionSpaceType>;
     Kokkos::parallel_for(
-        "operator*",
-        Kokkos::RangePolicy<ExecutionSpaceType>(0, res._ops.extent(0)),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i) { res._ops[i]._coef *= coef_view[i]; });
-    return res;
+        "operator*=",
+        TeamPolicy(coef.size(), Kokkos::AUTO),
+        KOKKOS_CLASS_LAMBDA(const TeamPolicy::member_type& team) {
+            const auto batch = team.league_rank();
+            const auto begin = _row_ptr(batch);
+            const auto end = _row_ptr(batch + 1);
+            const auto factor = coef_view(batch);
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, begin, end),
+                                 [&](std::uint64_t i) { _ops(i)._coef *= factor; });
+        });
+    return *this;
 }
 
 template <>
-OperatorBatched<internal::Prec, internal::Space>&
-OperatorBatched<internal::Prec, internal::Space>::operator*=(const std::vector<StdComplex>& coef) {
-    if (coef.size() != _row_ptr.extent(0) - 1) {
+OperatorBatched<internal::Prec, internal::Space>
+OperatorBatched<internal::Prec, internal::Space>::operator*(
+    const std::vector<StdComplex>& coef) const {
+    if (coef.size() != batch_size()) {
         throw std::runtime_error(
             "OperatorBatched::operator*: size of coef must be equal to batch size");
     }
-    std::vector<ComplexType> tmp(coef.begin(), coef.end());
-    auto coef_view = internal::convert_vector_to_view<ComplexType, internal::Space>(tmp);
-    Kokkos::parallel_for(
-        "operator*=",
-        Kokkos::RangePolicy<ExecutionSpaceType>(0, _ops.extent(0)),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i) { _ops[i]._coef *= coef_view[i]; });
-    return *this;
+    OperatorBatched<internal::Prec, internal::Space> res = this->copy();
+    res *= coef;
+    return res;
 }
 
 template <>
