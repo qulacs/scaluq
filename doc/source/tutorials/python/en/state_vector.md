@@ -236,3 +236,26 @@ diagonal = StateVector(2)
 diagonal.load([0.75, -0.25, 0.25, -0.75])
 state.multiply_elementwise(diagonal)
 ```
+
+### Reducing launch overhead for small CPU states
+
+For an OpenMP build, selected host gate kernels can execute directly in a serial
+loop on the calling thread for small states. Set
+`SCALUQ_SMALL_STATE_SERIAL_THRESHOLD` to the maximum **number of amplitudes**
+(for a batch, the total across all states) before launching your program:
+
+```sh
+SCALUQ_SMALL_STATE_SERIAL_THRESHOLD=65536 python circuit.py
+```
+
+Scaluq reads the setting once, when it first dispatches an eligible host gate.
+An unset value, zero, or an invalid unsigned integer disables the serial path.
+
+The setting applies to the scalar and SIMD kernels for zero-, one-, two-, and
+three-target gates, swap and permutation, and Pauli application and rotation.
+Other kernels continue to use their existing execution policies. Device states
+and explicitly selected `host_serial` states retain their own execution spaces.
+Choose a threshold by measuring your workload: serial execution avoids OpenMP
+launch overhead but can be slower for large states. This setting does not change
+the Kokkos OpenMP thread pool; configure its size before initialization, for
+example through `OMP_NUM_THREADS` before importing scaluq in Python.
