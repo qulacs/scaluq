@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <scaluq/prec_space.hpp>
 #include <scaluq/state/state_vector_batched.hpp>
+#include <scaluq/util/device_random.hpp>
 #include <scaluq/util/math.hpp>
 #include <type_traits>
 
@@ -121,10 +122,11 @@ template <Precision Prec, ExecutionSpace Space>
 std::vector<std::vector<std::uint64_t>> StateVectorBatched<Prec, Space>::sampling(
     std::uint64_t sampling_count, std::optional<std::uint64_t> seed) const {
     const auto amplitudes = _raw;
+    using Accum = internal::DeviceReductionFloat<Space>;
     return internal::sample_probabilities<Space>(
         _batch_size, _dim, sampling_count, seed, KOKKOS_LAMBDA(std::uint64_t b, std::uint64_t i) {
-            const double re = static_cast<double>(amplitudes(b, i).real());
-            const double im = static_cast<double>(amplitudes(b, i).imag());
+            const Accum re = static_cast<Accum>(amplitudes(b, i).real());
+            const Accum im = static_cast<Accum>(amplitudes(b, i).imag());
             return re * re + im * im;
         });
 }
@@ -136,7 +138,7 @@ StateVectorBatched<Prec, Space> StateVectorBatched<Prec, Space>::Haar_random_sta
     bool set_same_state,
     std::optional<std::uint64_t> seed) {
     std::uint64_t actual_seed = internal::resolve_seed(seed);
-    Kokkos::Random_XorShift64_Pool<internal::SpaceType<Space>> rand_pool(actual_seed);
+    internal::RandomSource<internal::SpaceType<Space>> rand_src(actual_seed);
     auto states(StateVectorBatched<Prec, Space>::uninitialized_state(batch_size, n_qubits));
     if (set_same_state) {
         states.set_state_vector(StateVector<Prec, Space>::Haar_random_state(n_qubits, actual_seed));
@@ -146,10 +148,10 @@ StateVectorBatched<Prec, Space> StateVectorBatched<Prec, Space>::Haar_random_sta
             Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
                 {0, 0}, {states.batch_size(), states.dim()}),
             KOKKOS_LAMBDA(std::uint64_t b, std::uint64_t i) {
-                auto rand_gen = rand_pool.get_state();
-                states._raw(b, i) =
-                    ComplexType(rand_gen.normal(0.0, 1.0), rand_gen.normal(0.0, 1.0));
-                rand_pool.free_state(rand_gen);
+                auto rand_gen = rand_src.get(b * states.dim() + i, internal::RANDOM_STREAM_HAAR);
+                states._raw(b, i) = ComplexType(internal::standard_normal<FloatType>(rand_gen),
+                                                internal::standard_normal<FloatType>(rand_gen));
+                rand_src.release(rand_gen);
             });
         states.normalize();
     }
@@ -186,7 +188,8 @@ std::vector<std::vector<StdComplex>> StateVectorBatched<Prec, Space>::get_amplit
 
 template <Precision Prec, ExecutionSpace Space>
 std::vector<double> StateVectorBatched<Prec, Space>::get_squared_norm() const {
-    Kokkos::View<double*, internal::SpaceType<Space>> norms(
+    using Accum = internal::DeviceReductionFloat<Space>;
+    Kokkos::View<Accum*, internal::SpaceType<Space>> norms(
         Kokkos::ViewAllocateWithoutInitializing("norms"), _batch_size);
     Kokkos::parallel_for(
         "get_squared_norm",
@@ -194,22 +197,24 @@ std::vector<double> StateVectorBatched<Prec, Space>::get_squared_norm() const {
             internal::SpaceType<Space>(), _batch_size, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(
             const Kokkos::TeamPolicy<internal::SpaceType<Space>>::TeamPolicy::member_type& team) {
-            double nrm{0.0f};
+            Accum nrm{0.0f};
             std::uint64_t batch_id = team.league_rank();
             Kokkos::parallel_reduce(
                 Kokkos::TeamThreadRange(team, _dim),
-                [&](const std::uint64_t& i, double& lcl) {
-                    lcl += static_cast<double>(internal::squared_norm(_raw(batch_id, i)));
+                [&](const std::uint64_t& i, Accum& lcl) {
+                    lcl += static_cast<Accum>(internal::squared_norm(_raw(batch_id, i)));
                 },
-                internal::Sum<double, Space>(nrm));
+                internal::Sum<Accum, Space>(nrm));
             team.team_barrier();
             Kokkos::single(Kokkos::PerTeam(team), [&] { norms[batch_id] = nrm; });
         });
-    return internal::convert_view_to_vector<double, Space>(norms);
+    const auto host = internal::convert_view_to_vector<Accum, Space>(norms);
+    return {host.begin(), host.end()};
 }
 
 template <Precision Prec, ExecutionSpace Space>
 void StateVectorBatched<Prec, Space>::normalize() {
+    using Accum = internal::DeviceReductionFloat<Space>;
     for (const double norm : get_squared_norm()) {
         if (!std::isfinite(norm) || norm <= 0.) {
             throw std::invalid_argument(
@@ -223,14 +228,14 @@ void StateVectorBatched<Prec, Space>::normalize() {
             internal::SpaceType<Space>(), _batch_size, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(
             const Kokkos::TeamPolicy<internal::SpaceType<Space>>::TeamPolicy::member_type& team) {
-            double nrm{0.0f};
+            Accum nrm{0.0f};
             std::uint64_t batch_id = team.league_rank();
             Kokkos::parallel_reduce(
                 Kokkos::TeamThreadRange(team, _dim),
-                [&](const std::uint64_t& i, double& lcl) {
-                    lcl += static_cast<double>(internal::squared_norm(_raw(batch_id, i)));
+                [&](const std::uint64_t& i, Accum& lcl) {
+                    lcl += static_cast<Accum>(internal::squared_norm(_raw(batch_id, i)));
                 },
-                internal::Sum<double, Space>(nrm));
+                internal::Sum<Accum, Space>(nrm));
             team.team_barrier();
             const auto norm = static_cast<FloatType>(Kokkos::sqrt(nrm));
             Kokkos::parallel_for(Kokkos::TeamThreadRange(team, _dim),
@@ -241,37 +246,40 @@ void StateVectorBatched<Prec, Space>::normalize() {
 template <Precision Prec, ExecutionSpace Space>
 std::vector<double> StateVectorBatched<Prec, Space>::get_zero_probability(
     std::uint64_t target_qubit_index) const {
+    using Accum = internal::DeviceReductionFloat<Space>;
     if (target_qubit_index >= _n_qubits) {
         throw std::runtime_error(
             "Error: StateVectorBatched::get_zero_probability(std::uint64_t): index "
             "of target qubit must be smaller than qubit_count");
     }
-    Kokkos::View<double*, internal::SpaceType<Space>> probs("probs", _batch_size);
+    Kokkos::View<Accum*, internal::SpaceType<Space>> probs("probs", _batch_size);
     Kokkos::parallel_for(
         "get_zero_probability",
         Kokkos::TeamPolicy<internal::SpaceType<Space>>(
             internal::SpaceType<Space>(), _batch_size, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(
             const Kokkos::TeamPolicy<internal::SpaceType<Space>>::TeamPolicy::member_type& team) {
-            double sum{0.0f};
+            Accum sum{0.0f};
             std::uint64_t batch_id = team.league_rank();
             Kokkos::parallel_reduce(
                 Kokkos::TeamThreadRange(team, _dim >> 1),
-                [&](std::uint64_t i, double& lsum) {
+                [&](std::uint64_t i, Accum& lsum) {
                     std::uint64_t basis_0 =
                         internal::insert_zero_to_basis_index(i, target_qubit_index);
-                    lsum += static_cast<double>(internal::squared_norm(_raw(batch_id, basis_0)));
+                    lsum += static_cast<Accum>(internal::squared_norm(_raw(batch_id, basis_0)));
                 },
-                internal::Sum<double, Space>(sum));
+                internal::Sum<Accum, Space>(sum));
             team.team_barrier();
             Kokkos::single(Kokkos::PerTeam(team), [&] { probs[batch_id] = sum; });
         });
-    return internal::convert_view_to_vector<double, Space>(probs);
+    const auto host = internal::convert_view_to_vector<Accum, Space>(probs);
+    return {host.begin(), host.end()};
 }
 
 template <Precision Prec, ExecutionSpace Space>
 std::vector<double> StateVectorBatched<Prec, Space>::get_marginal_probability(
     const std::vector<std::uint64_t>& measured_values) const {
+    using Accum = internal::DeviceReductionFloat<Space>;
     if (measured_values.size() != _n_qubits) {
         throw std::runtime_error(
             "Error: StateVectorBatched::get_marginal_probability(const "
@@ -296,56 +304,59 @@ std::vector<double> StateVectorBatched<Prec, Space>::get_marginal_probability(
 
     auto target_index_d = internal::convert_vector_to_view<std::uint64_t, Space>(target_index);
     auto target_value_d = internal::convert_vector_to_view<std::uint64_t, Space>(target_value);
-    Kokkos::View<double*, internal::SpaceType<Space>> probs("probs", _batch_size);
+    Kokkos::View<Accum*, internal::SpaceType<Space>> probs("probs", _batch_size);
     Kokkos::parallel_for(
         "get_marginal_probability",
         Kokkos::TeamPolicy<internal::SpaceType<Space>>(
             internal::SpaceType<Space>(), _batch_size, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(
             const Kokkos::TeamPolicy<internal::SpaceType<Space>>::TeamPolicy::member_type& team) {
-            double sum{0.0f};
+            Accum sum{0.0f};
             std::uint64_t batch_id = team.league_rank();
             Kokkos::parallel_reduce(
                 Kokkos::TeamThreadRange(team, _dim >> target_index_d.size()),
-                [&](std::uint64_t i, double& lsum) {
+                [&](std::uint64_t i, Accum& lsum) {
                     std::uint64_t basis = i;
                     for (std::uint64_t cursor = 0; cursor < target_index_d.size(); cursor++) {
                         std::uint64_t insert_index = target_index_d[cursor];
                         basis = internal::insert_zero_to_basis_index(basis, insert_index);
                         basis ^= target_value_d[cursor] << insert_index;
                     }
-                    lsum += static_cast<double>(internal::squared_norm(_raw(batch_id, basis)));
+                    lsum += static_cast<Accum>(internal::squared_norm(_raw(batch_id, basis)));
                 },
-                internal::Sum<double, Space>(sum));
+                internal::Sum<Accum, Space>(sum));
             team.team_barrier();
             Kokkos::single(Kokkos::PerTeam(team), [&] { probs[batch_id] = sum; });
         });
-    return internal::convert_view_to_vector<double, Space>(probs);
+    const auto host = internal::convert_view_to_vector<Accum, Space>(probs);
+    return {host.begin(), host.end()};
 }
 
 template <Precision Prec, ExecutionSpace Space>
 std::vector<double> StateVectorBatched<Prec, Space>::get_computational_basis_entropy() const {
-    Kokkos::View<double*, internal::SpaceType<Space>> ents("ents", _batch_size);
+    using Accum = internal::DeviceReductionFloat<Space>;
+    Kokkos::View<Accum*, internal::SpaceType<Space>> ents("ents", _batch_size);
     Kokkos::parallel_for(
         "get_computational_basis_entropy",
         Kokkos::TeamPolicy<internal::SpaceType<Space>>(
             internal::SpaceType<Space>(), _batch_size, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(
             const Kokkos::TeamPolicy<internal::SpaceType<Space>>::TeamPolicy::member_type& team) {
-            double sum{0.0f};
+            Accum sum{0.0f};
             std::uint64_t batch_id = team.league_rank();
             Kokkos::parallel_reduce(
                 Kokkos::TeamThreadRange(team, _dim),
-                [&](std::uint64_t idx, double& lsum) {
+                [&](std::uint64_t idx, Accum& lsum) {
                     const FloatType prob = internal::squared_norm(_raw(batch_id, idx));
                     if (prob > FloatType{0.0f})
-                        lsum += static_cast<double>(-prob * internal::log2(prob));
+                        lsum += static_cast<Accum>(-prob * internal::log2(prob));
                 },
-                internal::Sum<double, Space>(sum));
+                internal::Sum<Accum, Space>(sum));
             team.team_barrier();
             Kokkos::single(Kokkos::PerTeam(team), [&] { ents[batch_id] = sum; });
         });
-    return internal::convert_view_to_vector<double, Space>(ents);
+    const auto host = internal::convert_view_to_vector<Accum, Space>(ents);
+    return {host.begin(), host.end()};
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -356,24 +367,24 @@ void StateVectorBatched<Prec, Space>::add_state_vector_with_coef(const StdComple
             "Error: StateVectorBatched::add_state_vector(const StateVectorBatched&): invalid "
             "states");
     }
+    const ComplexType c(coef);
     Kokkos::parallel_for(
         "add_state_vector_with_coef",
         Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>({0, 0},
                                                                            {_batch_size, _dim}),
         KOKKOS_CLASS_LAMBDA(std::uint64_t batch_id, std::uint64_t i) {
-            _raw(batch_id, i) += ComplexType(coef) * states._raw(batch_id, i);
+            _raw(batch_id, i) += c * states._raw(batch_id, i);
         });
 }
 
 template <Precision Prec, ExecutionSpace Space>
 void StateVectorBatched<Prec, Space>::multiply_coef(const StdComplex& coef) {
+    const ComplexType c(coef);
     Kokkos::parallel_for(
         "multiply_coef",
         Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>({0, 0},
                                                                            {_batch_size, _dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t batch_id, std::uint64_t i) {
-            _raw(batch_id, i) *= ComplexType(coef);
-        });
+        KOKKOS_CLASS_LAMBDA(std::uint64_t batch_id, std::uint64_t i) { _raw(batch_id, i) *= c; });
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -451,7 +462,16 @@ std::vector<StdComplex> StateVectorBatched<Prec, Space>::inner_product(
         throw std::invalid_argument("inner_product: batch dimensions must match");
     }
     if (bra.batch_size() == 0) return {};
-    using AccComplex = Kokkos::complex<double>;
+#ifdef SCALUQ_NO_DEVICE_DOUBLE
+    if constexpr (Space == ExecutionSpace::Default) {
+        // This API accumulates products in double even for FP32 state vectors.
+        const auto host_bra = bra.copy_to_host_space();
+        const auto host_ket = ket.copy_to_host_space();
+        return StateVectorBatched<Prec, ExecutionSpace::Host>::inner_product(host_bra, host_ket);
+    }
+#endif
+    using Accum = internal::DeviceReductionFloat<Space>;
+    using AccComplex = Kokkos::complex<Accum>;
     Kokkos::View<AccComplex*, ExecutionSpaceType> result("batch_inner_products", bra.batch_size());
     const auto dim = bra.dim();
     auto bra_raw = bra._raw;
@@ -466,8 +486,7 @@ std::vector<StdComplex> StateVectorBatched<Prec, Space>::inner_product(
                 Kokkos::TeamThreadRange(team, dim),
                 [&](std::uint64_t i, AccComplex& local) {
                     const auto product = internal::conj(bra_raw(b, i)) * ket_raw(b, i);
-                    local += AccComplex(static_cast<double>(product.real()),
-                                        static_cast<double>(product.imag()));
+                    local += internal::to_reduction_complex<Accum>(product);
                 },
                 internal::Sum<AccComplex, Space>(sum));
             Kokkos::single(Kokkos::PerTeam(team), [&] { result(b) = sum; });

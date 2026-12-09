@@ -75,7 +75,8 @@ struct DmTeamLayout {
 
     DmTeamLayout(std::uint64_t nn, std::uint64_t total, int n_bufs) {
         // Host backends cap level-0 scratch at 32 KiB; devices allow a bit more (48 KiB on CUDA).
-        constexpr std::size_t level0_budget = (kPackBlocks ? 40 : 32) * 1024;
+        const auto level0_budget = static_cast<std::size_t>(
+            std::clamp(TeamPolicy::scratch_size_max(0), 0, (kPackBlocks ? 40 : 32) * 1024));
         log_bpt = 0;
         if constexpr (kPackBlocks) {
             while (log_bpt < 5 && (2ULL << log_bpt) <= total &&
@@ -95,8 +96,9 @@ struct DmTeamBlocks {
     ScratchIdx rb, cb, flags;
     std::uint64_t nb;  // blocks actually present in this team (≤ bpt)
 
+    template <class ScratchLevel>
     KOKKOS_INLINE_FUNCTION DmTeamBlocks(const Member& team,
-                                        int level,
+                                        ScratchLevel level,
                                         const DmBlockIndexer& idx,
                                         std::uint64_t log_bpt)
         : rb(team.team_scratch(level), 1ULL << log_bpt),
@@ -204,26 +206,17 @@ void dm_apply_large_matrix_batched(std::uint64_t target_mask,
     Kokkos::fence();
 }
 
-template <class Rows>
-void dm_apply_large_matrix(const char* label,
-                           std::uint64_t target_mask,
-                           std::uint64_t control_mask,
-                           std::uint64_t control_value_mask,
-                           const Rows& rows,
-                           DensityMatrix<Prec, Space>& dm) {
-    const std::uint64_t log_n = std::popcount(target_mask);
-    const std::uint64_t n = 1ULL << log_n;
-    const std::uint64_t nn = n * n;
-    const DmBlockIndexer idx(dm.n_qubits(), target_mask, control_mask, control_value_mask);
-    const DmTeamLayout lay(nn, idx.total, 2);
-    if (lay.total_bytes > static_cast<std::size_t>(TeamPolicy::scratch_size_max(lay.level))) {
-        dm_apply_large_matrix_batched(target_mask, control_mask, control_value_mask, rows, dm);
-        return;
-    }
+template <class Rows, class ScratchLevel>
+void dm_launch_large_matrix(const char* label,
+                            const DmTeamLayout& lay,
+                            const DmBlockIndexer& idx,
+                            std::uint64_t log_n,
+                            const Kokkos::View<std::uint64_t*, ExecSpace>& off,
+                            const RawView& raw,
+                            const Rows& rows,
+                            ScratchLevel level) {
+    const std::uint64_t n = 1ULL << log_n, nn = n * n;
     const std::uint64_t lb = lay.log_bpt, nm = n - 1;
-    const int level = lay.level;
-    const auto off = dm_block_offsets(target_mask);
-    const RawView raw = dm._raw;
     Kokkos::parallel_for(
         label,
         TeamPolicy(lay.league, Kokkos::AUTO)
@@ -270,6 +263,40 @@ void dm_apply_large_matrix(const char* label,
                         : nxt(e);
             });
         });
+}
+
+template <class Rows>
+void dm_apply_large_matrix(const char* label,
+                           std::uint64_t target_mask,
+                           std::uint64_t control_mask,
+                           std::uint64_t control_value_mask,
+                           const Rows& rows,
+                           DensityMatrix<Prec, Space>& dm) {
+    const std::uint64_t log_n = std::popcount(target_mask);
+    const std::uint64_t n = 1ULL << log_n;
+    const std::uint64_t nn = n * n;
+    const DmBlockIndexer idx(dm.n_qubits(), target_mask, control_mask, control_value_mask);
+    const DmTeamLayout lay(nn, idx.total, 2);
+    if (lay.total_bytes > static_cast<std::size_t>(TeamPolicy::scratch_size_max(lay.level))) {
+        dm_apply_large_matrix_batched(target_mask, control_mask, control_value_mask, rows, dm);
+        return;
+    }
+    const int level = lay.level;
+    const auto off = dm_block_offsets(target_mask);
+    const RawView raw = dm._raw;
+#ifdef SCALUQ_SYCL_ACPP
+    if constexpr (Space == ExecutionSpace::Default) {
+        // Metal requires an address space known at compile time for the scratch pointer.
+        if (level == 0)
+            dm_launch_large_matrix(
+                label, lay, idx, log_n, off, raw, rows, std::integral_constant<int, 0>{});
+        else
+            dm_launch_large_matrix(
+                label, lay, idx, log_n, off, raw, rows, std::integral_constant<int, 1>{});
+        return;
+    }
+#endif
+    dm_launch_large_matrix(label, lay, idx, log_n, off, raw, rows, level);
 }
 
 // ρ → c·ρ + Σ_k K_k ρ K_k†, all blocks of the operand qubits (uncontrolled). The block, one
@@ -351,14 +378,15 @@ struct DmMeasurementProjectionOp {
     std::uint64_t t;
     int src;  // which diagonal block survives (0 or 1)
     int dst;  // where it is stored
-    double probability;
+    using Accum = DeviceReductionFloat<Space>;
+    Accum probability;
     KOKKOS_INLINE_FUNCTION void operator()(std::uint64_t rb, std::uint64_t cb, bool, bool) const {
         const std::uint64_t so = src ? t : 0, d = dst ? t : 0;
         const C projected = raw(rb | so, cb | so);
         // Do not materialize 1 / probability in Float<Prec>: it can overflow in F16 even when
         // the normalized matrix element is representable.
-        const C v(static_cast<double>(projected.real()) / probability,
-                  static_cast<double>(projected.imag()) / probability);
+        const C v(static_cast<Accum>(projected.real()) / probability,
+                  static_cast<Accum>(projected.imag()) / probability);
         raw(rb, cb) = C(0);
         raw(rb, cb | t) = C(0);
         raw(rb | t, cb) = C(0);
@@ -383,6 +411,19 @@ void two_target_dense_matrix_gate(std::uint64_t target_mask,
                                   std::uint64_t control_value_mask,
                                   const Matrix4x4<Prec>& matrix,
                                   DensityMatrix<Prec, Space>& dm) {
+#ifdef SCALUQ_SYCL_ACPP
+    if constexpr (Space == ExecutionSpace::Default) {
+        // Use the shared row/column pass on the GPU for arbitrary 4x4 matrices.
+        Matrix<Prec, Space> device_matrix("two_target_dense_matrix", 4, 4);
+        auto host = Kokkos::create_mirror_view(device_matrix);
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j) host(i, j) = matrix[i][j];
+        Kokkos::deep_copy(device_matrix, host);
+        dm_apply_large_matrix_batched(
+            target_mask, control_mask, control_value_mask, DenseRows{device_matrix, 4}, dm);
+        return;
+    }
+#endif
     Kokkos::Array<C, 16> m;
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 4; ++j) m[i * 4 + j] = matrix[i][j];
@@ -484,7 +525,11 @@ void measurement_projection(std::uint64_t target_mask,
         target_mask,
         0,
         0,
-        DmMeasurementProjectionOp{dm._raw, target_mask, src, dst, probability});
+        DmMeasurementProjectionOp{dm._raw,
+                                  target_mask,
+                                  src,
+                                  dst,
+                                  static_cast<DmMeasurementProjectionOp::Accum>(probability)});
 }
 
 }  // namespace scaluq::internal

@@ -83,9 +83,10 @@ OperatorBatched<internal::Prec, internal::Space>::get_applied_states(
 template <>
 std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_expectation_value(
     const StateVector<internal::Prec, internal::Space>& state_vector) const {
-    using AccumComplex = Kokkos::complex<double>;
+    using Accum = internal::DeviceReductionFloat<internal::Space>;
+    using AccumComplex = Kokkos::complex<Accum>;
     std::uint64_t dim = state_vector.dim();
-    Kokkos::View<Kokkos::complex<double>*, ExecutionSpaceType> res(
+    Kokkos::View<AccumComplex*, ExecutionSpaceType> res(
         Kokkos::ViewAllocateWithoutInitializing("expectation_value"), _row_ptr.extent(0) - 1);
     Kokkos::parallel_for(
         "get_expectation_value",
@@ -103,7 +104,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_ex
                     ComplexType coef = _ops[term_id]._coef;
                     if (bit_flip_mask == 0) {
                         if (dim == 1) {
-                            res_lcl += internal::to_complex_double(
+                            res_lcl += internal::to_reduction_complex<Accum>(
                                 coef * internal::squared_norm(state_vector._raw[0]));
                             return;
                         }
@@ -115,7 +116,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_ex
                         ComplexType tmp2 = (scaluq::internal::conj(state_vector._raw[state_idx2]) *
                                             state_vector._raw[state_idx2]);
                         if (Kokkos::popcount(state_idx2 & phase_flip_mask) & 1) tmp2 = -tmp2;
-                        res_lcl += internal::to_complex_double(coef * (tmp1 + tmp2));
+                        res_lcl += internal::to_reduction_complex<Accum>(coef * (tmp1 + tmp2));
                     } else {
                         std::uint64_t pivot = Kokkos::bit_width(bit_flip_mask) - 1;
                         std::uint64_t global_phase_90rot_count =
@@ -131,23 +132,21 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_ex
                         ComplexType tmp2 = scaluq::internal::conj(state_vector._raw[basis_0]) *
                                            state_vector._raw[basis_1] * global_phase;
                         if (Kokkos::popcount(basis_1 & phase_flip_mask) & 1) tmp2 = -tmp2;
-                        res_lcl += internal::to_complex_double(coef * (tmp1 + tmp2));
+                        res_lcl += internal::to_reduction_complex<Accum>(coef * (tmp1 + tmp2));
                     }
                 },
                 res_lcl);
-            Kokkos::single(Kokkos::PerTeam(team), [&] {
-                res[batch_id] = Kokkos::complex<double>(res_lcl.real(), res_lcl.imag());
-            });
+            Kokkos::single(Kokkos::PerTeam(team), [&] { res[batch_id] = res_lcl; });
         });
     Kokkos::fence();
-    auto res_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), res);
-    return std::vector<StdComplex>(res_h.data(), res_h.data() + res_h.size());
+    return internal::complex_view_to_std_vector(res);
 }
 
 template <>
 std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_expectation_value(
     const StateVectorBatched<internal::Prec, internal::Space>& states) const {
-    using AccumComplex = Kokkos::complex<double>;
+    using Accum = internal::DeviceReductionFloat<internal::Space>;
+    using AccumComplex = Kokkos::complex<Accum>;
     std::uint64_t op_batch_size = _row_ptr.extent(0) - 1;
     if (op_batch_size != states.batch_size()) {
         throw std::runtime_error(
@@ -155,7 +154,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_ex
             "StateVectorBatched must be same");
     }
     std::uint64_t dim = states.dim();
-    Kokkos::View<Kokkos::complex<double>*, ExecutionSpaceType> res(
+    Kokkos::View<AccumComplex*, ExecutionSpaceType> res(
         Kokkos::ViewAllocateWithoutInitializing("expectation_value"), _row_ptr.extent(0) - 1);
     Kokkos::parallel_for(
         "get_expectation_value",
@@ -173,7 +172,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_ex
                     ComplexType coef = _ops[term_id]._coef;
                     if (bit_flip_mask == 0) {
                         if (dim == 1) {
-                            res_lcl += internal::to_complex_double(
+                            res_lcl += internal::to_reduction_complex<Accum>(
                                 coef * internal::squared_norm(states._raw(batch_id, 0)));
                             return;
                         }
@@ -187,7 +186,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_ex
                             (scaluq::internal::conj(states._raw(batch_id, state_idx2)) *
                              states._raw(batch_id, state_idx2));
                         if (Kokkos::popcount(state_idx2 & phase_flip_mask) & 1) tmp2 = -tmp2;
-                        res_lcl += internal::to_complex_double(coef * (tmp1 + tmp2));
+                        res_lcl += internal::to_reduction_complex<Accum>(coef * (tmp1 + tmp2));
                     } else {
                         std::uint64_t pivot = Kokkos::bit_width(bit_flip_mask) - 1;
                         std::uint64_t global_phase_90rot_count =
@@ -203,30 +202,28 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_ex
                         ComplexType tmp2 = scaluq::internal::conj(states._raw(batch_id, basis_0)) *
                                            states._raw(batch_id, basis_1) * global_phase;
                         if (Kokkos::popcount(basis_1 & phase_flip_mask) & 1) tmp2 = -tmp2;
-                        res_lcl += internal::to_complex_double(coef * (tmp1 + tmp2));
+                        res_lcl += internal::to_reduction_complex<Accum>(coef * (tmp1 + tmp2));
                     }
                 },
                 res_lcl);
-            Kokkos::single(Kokkos::PerTeam(team), [&] {
-                res[batch_id] = Kokkos::complex<double>(res_lcl.real(), res_lcl.imag());
-            });
+            Kokkos::single(Kokkos::PerTeam(team), [&] { res[batch_id] = res_lcl; });
         });
     Kokkos::fence();
-    auto res_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), res);
-    return std::vector<StdComplex>(res_h.data(), res_h.data() + res_h.size());
+    return internal::complex_view_to_std_vector(res);
 }
 
 template <>
 std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_transition_amplitude(
     const StateVector<internal::Prec, internal::Space>& state_vector_bra,
     const StateVector<internal::Prec, internal::Space>& state_vector_ket) const {
-    using AccumComplex = Kokkos::complex<double>;
+    using Accum = internal::DeviceReductionFloat<internal::Space>;
+    using AccumComplex = Kokkos::complex<Accum>;
     if (state_vector_bra.n_qubits() != state_vector_ket.n_qubits()) {
         throw std::runtime_error(
             "Operator::get_transition_amplitude: n_qubits of state_vector_bra and "
             "state_vector_ket must be same");
     }
-    Kokkos::View<Kokkos::complex<double>*, ExecutionSpaceType> res(
+    Kokkos::View<AccumComplex*, ExecutionSpaceType> res(
         Kokkos::ViewAllocateWithoutInitializing("transition_amplitude"), _row_ptr.extent(0) - 1);
     std::uint64_t dim = state_vector_bra.dim();
 
@@ -246,7 +243,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_tr
                     ComplexType coef = _ops[term_id]._coef;
                     if (bit_flip_mask == 0) {
                         if (dim == 1) {
-                            res_lcl += internal::to_complex_double(
+                            res_lcl += internal::to_reduction_complex<Accum>(
                                 coef * internal::conj(state_vector_bra._raw[0]) *
                                 state_vector_ket._raw[0]);
                             return;
@@ -261,7 +258,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_tr
                             (scaluq::internal::conj(state_vector_bra._raw[state_idx2]) *
                              state_vector_ket._raw[state_idx2]);
                         if (Kokkos::popcount(state_idx2 & phase_flip_mask) & 1) tmp2 = -tmp2;
-                        res_lcl += internal::to_complex_double(coef * (tmp1 + tmp2));
+                        res_lcl += internal::to_reduction_complex<Accum>(coef * (tmp1 + tmp2));
                     } else {
                         std::uint64_t pivot = Kokkos::bit_width(bit_flip_mask) - 1;
                         std::uint64_t global_phase_90rot_count =
@@ -277,23 +274,21 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_tr
                         ComplexType tmp2 = scaluq::internal::conj(state_vector_bra._raw[basis_0]) *
                                            state_vector_ket._raw[basis_1] * global_phase;
                         if (Kokkos::popcount(basis_1 & phase_flip_mask) & 1) tmp2 = -tmp2;
-                        res_lcl += internal::to_complex_double(coef * (tmp1 + tmp2));
+                        res_lcl += internal::to_reduction_complex<Accum>(coef * (tmp1 + tmp2));
                     }
                 },
                 res_lcl);
-            Kokkos::single(Kokkos::PerTeam(team), [&] {
-                res[batch_id] = Kokkos::complex<double>(res_lcl.real(), res_lcl.imag());
-            });
+            Kokkos::single(Kokkos::PerTeam(team), [&] { res[batch_id] = res_lcl; });
         });
-    auto res_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), res);
-    return std::vector<StdComplex>(res_h.data(), res_h.data() + res_h.size());
+    return internal::complex_view_to_std_vector(res);
 }
 
 template <>
 std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_transition_amplitude(
     const StateVectorBatched<internal::Prec, internal::Space>& states_bra,
     const StateVectorBatched<internal::Prec, internal::Space>& states_ket) const {
-    using AccumComplex = Kokkos::complex<double>;
+    using Accum = internal::DeviceReductionFloat<internal::Space>;
+    using AccumComplex = Kokkos::complex<Accum>;
     if (states_bra.n_qubits() != states_ket.n_qubits()) {
         throw std::runtime_error(
             "Operator::get_transition_amplitude: n_qubits of states_bra and "
@@ -310,7 +305,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_tr
             "Operator::get_transition_amplitude: batch_size of OperatorBatched and "
             "StateVectorBatched must be same");
     }
-    Kokkos::View<Kokkos::complex<double>*, ExecutionSpaceType> res(
+    Kokkos::View<AccumComplex*, ExecutionSpaceType> res(
         Kokkos::ViewAllocateWithoutInitializing("transition_amplitude"), _row_ptr.extent(0) - 1);
     std::uint64_t dim = states_bra.dim();
 
@@ -330,7 +325,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_tr
                     ComplexType coef = _ops[term_id]._coef;
                     if (bit_flip_mask == 0) {
                         if (dim == 1) {
-                            res_lcl += internal::to_complex_double(
+                            res_lcl += internal::to_reduction_complex<Accum>(
                                 coef * internal::conj(states_bra._raw(batch_id, 0)) *
                                 states_ket._raw(batch_id, 0));
                             return;
@@ -345,7 +340,7 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_tr
                             (scaluq::internal::conj(states_bra._raw(batch_id, state_idx2)) *
                              states_ket._raw(batch_id, state_idx2));
                         if (Kokkos::popcount(state_idx2 & phase_flip_mask) & 1) tmp2 = -tmp2;
-                        res_lcl += internal::to_complex_double(coef * (tmp1 + tmp2));
+                        res_lcl += internal::to_reduction_complex<Accum>(coef * (tmp1 + tmp2));
                     } else {
                         std::uint64_t pivot = Kokkos::bit_width(bit_flip_mask) - 1;
                         std::uint64_t global_phase_90rot_count =
@@ -363,16 +358,13 @@ std::vector<StdComplex> OperatorBatched<internal::Prec, internal::Space>::get_tr
                             scaluq::internal::conj(states_bra._raw(batch_id, basis_0)) *
                             states_ket._raw(batch_id, basis_1) * global_phase;
                         if (Kokkos::popcount(basis_1 & phase_flip_mask) & 1) tmp2 = -tmp2;
-                        res_lcl += internal::to_complex_double(coef * (tmp1 + tmp2));
+                        res_lcl += internal::to_reduction_complex<Accum>(coef * (tmp1 + tmp2));
                     }
                 },
                 res_lcl);
-            Kokkos::single(Kokkos::PerTeam(team), [&] {
-                res[batch_id] = Kokkos::complex<double>(res_lcl.real(), res_lcl.imag());
-            });
+            Kokkos::single(Kokkos::PerTeam(team), [&] { res[batch_id] = res_lcl; });
         });
-    auto res_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), res);
-    return std::vector<StdComplex>(res_h.data(), res_h.data() + res_h.size());
+    return internal::complex_view_to_std_vector(res);
 }
 
 template <>
@@ -452,37 +444,40 @@ std::string OperatorBatched<internal::Prec, internal::Space>::to_string() const 
 }
 
 template <>
-OperatorBatched<internal::Prec, internal::Space>
-OperatorBatched<internal::Prec, internal::Space>::operator*(
-    const std::vector<StdComplex>& coef) const {
-    if (coef.size() != _row_ptr.extent(0) - 1) {
+OperatorBatched<internal::Prec, internal::Space>&
+OperatorBatched<internal::Prec, internal::Space>::operator*=(const std::vector<StdComplex>& coef) {
+    if (coef.size() != batch_size()) {
         throw std::runtime_error(
             "OperatorBatched::operator*: size of coef must be equal to batch size");
     }
     std::vector<ComplexType> tmp(coef.begin(), coef.end());
     auto coef_view = internal::convert_vector_to_view<ComplexType, internal::Space>(tmp);
-    OperatorBatched<internal::Prec, internal::Space> res = this->copy();
+    using TeamPolicy = Kokkos::TeamPolicy<ExecutionSpaceType>;
     Kokkos::parallel_for(
-        "operator*",
-        Kokkos::RangePolicy<ExecutionSpaceType>(0, res._ops.extent(0)),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i) { res._ops[i] *= coef_view[i]; });
-    return res;
+        "operator*=",
+        TeamPolicy(coef.size(), Kokkos::AUTO),
+        KOKKOS_CLASS_LAMBDA(const TeamPolicy::member_type& team) {
+            const auto batch = team.league_rank();
+            const auto begin = _row_ptr(batch);
+            const auto end = _row_ptr(batch + 1);
+            const auto factor = coef_view(batch);
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, begin, end),
+                                 [&](std::uint64_t i) { _ops(i)._coef *= factor; });
+        });
+    return *this;
 }
 
 template <>
-OperatorBatched<internal::Prec, internal::Space>&
-OperatorBatched<internal::Prec, internal::Space>::operator*=(const std::vector<StdComplex>& coef) {
-    if (coef.size() != _row_ptr.extent(0) - 1) {
+OperatorBatched<internal::Prec, internal::Space>
+OperatorBatched<internal::Prec, internal::Space>::operator*(
+    const std::vector<StdComplex>& coef) const {
+    if (coef.size() != batch_size()) {
         throw std::runtime_error(
             "OperatorBatched::operator*: size of coef must be equal to batch size");
     }
-    std::vector<ComplexType> tmp(coef.begin(), coef.end());
-    auto coef_view = internal::convert_vector_to_view<ComplexType, internal::Space>(tmp);
-    Kokkos::parallel_for(
-        "operator*=",
-        Kokkos::RangePolicy<ExecutionSpaceType>(0, _ops.extent(0)),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i) { _ops[i] *= coef_view[i]; });
-    return *this;
+    OperatorBatched<internal::Prec, internal::Space> res = this->copy();
+    res *= coef;
+    return res;
 }
 
 template <>
