@@ -240,17 +240,16 @@ state.multiply_elementwise(diagonal)
 ### Reducing launch overhead for small CPU states
 
 For an OpenMP build, selected host gate kernels can execute directly in a serial
-loop on the calling thread for small states. The threshold is a process-wide
-maximum **number of amplitudes** (for a batch, the total across all states). It
-defaults to zero, which disables this dispatch. For example:
+loop on the calling thread for small states. Set
+`SCALUQ_SMALL_STATE_SERIAL_THRESHOLD` to the maximum **number of amplitudes**
+(for a batch, the total across all states) before launching your program:
 
-```python
-import scaluq
-
-scaluq.set_small_state_serial_threshold(1 << 16)
-# Run small host-state circuits here.
-scaluq.set_small_state_serial_threshold(0)
+```sh
+SCALUQ_SMALL_STATE_SERIAL_THRESHOLD=65536 python circuit.py
 ```
+
+Scaluq reads the setting once, when it first dispatches an eligible host gate.
+An unset value, zero, or an invalid unsigned integer disables the serial path.
 
 The setting applies to the scalar and SIMD kernels for zero-, one-, two-, and
 three-target gates, swap and permutation, and Pauli application and rotation.

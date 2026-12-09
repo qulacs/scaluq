@@ -32,3 +32,13 @@ gtest_discover_tests(scaluq_test
     DISCOVERY_MODE PRE_TEST
     DISCOVERY_TIMEOUT 120
 )
+
+
+if(SCALUQ_USE_OMP AND (NOT DEFINED SCALUQ_TEST_SOURCES OR
+                        SCALUQ_TEST_SOURCES STREQUAL "ALL" OR
+                        SCALUQ_TEST_SOURCES MATCHES "small_state_dispatch_test[.]cpp"))
+    add_test(NAME SmallStateDispatchOptIn
+        COMMAND scaluq_test --gtest_filter=SmallStateDispatchTest/*F*HostSpace.*)
+    set_tests_properties(SmallStateDispatchOptIn PROPERTIES
+        ENVIRONMENT "SCALUQ_SMALL_STATE_SERIAL_THRESHOLD=48")
+endif()
