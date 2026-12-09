@@ -1,4 +1,5 @@
 #include <bit>
+#include <cmath>
 #include <scaluq/gate/gate_matrix.hpp>
 
 #ifndef SCALUQ_STATIC_ANALYSIS
@@ -290,6 +291,18 @@ std::shared_ptr<const GateBase<Prec>> SparseMatrixGateImpl<Prec, Space>::get_inv
     if (!inverse.allFinite()) {
         throw std::runtime_error(
             "SparseMatrixGate::get_inverse(): inverted matrix contains non-finite values.");
+    }
+    if constexpr (Prec != Precision::F64) {
+        const double limit = static_cast<double>(Kokkos::finite_max_v<Float<Prec>>);
+        for (decltype(inverse.cols()) col = 0; col < inverse.cols(); ++col) {
+            for (decltype(inverse.rows()) row = 0; row < inverse.rows(); ++row) {
+                const auto value = inverse(row, col);
+                if (std::abs(value.real()) > limit || std::abs(value.imag()) > limit) {
+                    throw std::runtime_error(
+                        "SparseMatrixGate::get_inverse(): inverse exceeds the gate precision.");
+                }
+            }
+        }
     }
     // The inverse of a sparse matrix is generally dense, so return a dense matrix gate.
     return std::make_shared<const DenseMatrixGateImpl<Prec, Space>>(

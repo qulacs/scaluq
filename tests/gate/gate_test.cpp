@@ -144,6 +144,14 @@ TYPED_TEST(GateTest, SparseMatrixInverseChecksInvertibility) {
     EXPECT_THROW(static_cast<void>(
                      gate::SparseMatrix<Prec, Space>({0}, nan_matrix.sparseView())->get_inverse()),
                  std::runtime_error);
+    if constexpr (Prec == Precision::F32) {
+        // The inverse is finite in double but overflows the returned gate's float storage.
+        ComplexMatrix small(2, 2);
+        small << 1e-33, 1e-33, 1e-33, 1.000001e-33;
+        EXPECT_THROW(static_cast<void>(
+                         gate::SparseMatrix<Prec, Space>({0}, small.sparseView())->get_inverse()),
+                     std::runtime_error);
+    }
 }
 
 template <Precision Prec, ExecutionSpace Space, Gate<Prec> (*QuantumGateConstructor)()>

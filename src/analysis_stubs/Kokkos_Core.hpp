@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <string>
 
 #define KOKKOS_INLINE_FUNCTION inline
@@ -18,6 +19,9 @@
 #define KOKKOS_CLASS_LAMBDA [=, *this]
 
 namespace Kokkos {
+
+template <typename T>
+inline constexpr T finite_max_v = std::numeric_limits<T>::max();
 
 // ── Memory / execution space stubs ─────────────────────────────────────────
 // Forward-declare HostSpace so Serial/OpenMP can reference it in memory_space.
