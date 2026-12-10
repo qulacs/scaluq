@@ -1,6 +1,8 @@
 #pragma once
 
+#include <bit>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "../constant.hpp"
@@ -59,6 +61,13 @@ public:
     void apply_to_state(StateVector<Prec, Space>& state_vector) const {
         check_qubit_count(state_vector.n_qubits());
         internal::apply_pauli(0ULL, 0LL, _bit_flip_mask, _phase_flip_mask, _coef, state_vector);
+    }
+
+    // Apply the same Pauli operator (including its coefficient) to every row.
+    template <ExecutionSpace Space>
+    void apply_to_state(StateVectorBatched<Prec, Space>& states) const {
+        check_qubit_count(states.n_qubits());
+        internal::apply_pauli(0ULL, 0ULL, _bit_flip_mask, _phase_flip_mask, _coef, states);
     }
 
     // Add coef times this Pauli operator applied to input to output.
@@ -213,6 +222,17 @@ void bind_operator_pauli_operator_hpp(nb::module_& m) {
                  &PauliOperator<Prec>::template apply_to_state<ExecutionSpace::Host>, nb::const_),
              "state"_a,
              "Apply pauli to state vector.")
+        .def("apply_to_state",
+             nb::overload_cast<StateVectorBatched<Prec, ExecutionSpace::Host>&>(
+                 &PauliOperator<Prec>::template apply_to_state<ExecutionSpace::Host>, nb::const_),
+             "states"_a,
+             "Apply this Pauli operator, including its coefficient, to every state in the batch.")
+        .def("apply_to_state",
+             nb::overload_cast<StateVectorBatched<Prec, ExecutionSpace::HostSerial>&>(
+                 &PauliOperator<Prec>::template apply_to_state<ExecutionSpace::HostSerial>,
+                 nb::const_),
+             "states"_a,
+             "Apply this Pauli operator, including its coefficient, to every state in the batch.")
         .def("apply_add",
              &PauliOperator<Prec>::template apply_add<ExecutionSpace::HostSerial>,
              "input"_a,
@@ -256,6 +276,12 @@ void bind_operator_pauli_operator_hpp(nb::module_& m) {
              "states_target"_a,
              "Get transition amplitude of measuring state vectors. $\\bra{\\chi}P\\ket{\\psi}$.")
 #ifdef SCALUQ_USE_DEVICE
+        .def(
+            "apply_to_state",
+            nb::overload_cast<StateVectorBatched<Prec, ExecutionSpace::Default>&>(
+                &PauliOperator<Prec>::template apply_to_state<ExecutionSpace::Default>, nb::const_),
+            "states"_a,
+            "Apply this Pauli operator, including its coefficient, to every state in the batch.")
         .def("apply_add",
              &PauliOperator<Prec>::template apply_add<ExecutionSpace::Default>,
              "input"_a,
@@ -313,17 +339,32 @@ void bind_operator_pauli_operator_hpp(nb::module_& m) {
              "$(n-1)$ -th qubit to $0$ -th qubit.")
         .def("get_matrix_ignoring_coef",
              &PauliOperator<Prec>::get_matrix_ignoring_coef,
-             "Get matrix representation of the PauliOperator, but with forcing `coef=1.`Only "
-             "the "
-             "X, Y, and Z components are taken into account in the result.")
+             "Get the matrix representation of the PauliOperator with ``coef=1.0``. "
+             "Only the X, Y, and Z components are taken into account in the result.")
         .def("get_full_matrix_ignoring_coef",
              &PauliOperator<Prec>::get_full_matrix_ignoring_coef,
              "n_qubits"_a,
-             "Get matrix representation of the PauliOperator, but with forcing `coef=1.`")
-        .def("get_matrix_triplets_ignoring_coef",
-             &PauliOperator<Prec>::get_matrix_triplets_ignoring_coef,
-             "Get matrix representation of the PauliOperator, but with forcing `coef=1.` and non "
-             "zero elements")
+             "Get the matrix representation on all ``n_qubits`` qubits with ``coef=1.0``.")
+        .def(
+            "get_matrix_triplets_ignoring_coef",
+            [](const PauliOperator<Prec>& pauli) {
+                const auto triplets = pauli.get_matrix_triplets_ignoring_coef();
+                std::vector<std::tuple<int, int, StdComplex>> result;
+                result.reserve(triplets.size());
+                for (const auto& triplet : triplets) {
+                    result.emplace_back(triplet.row(), triplet.col(), triplet.value());
+                }
+                return result;
+            },
+            DocString()
+                .desc("Return nonzero matrix entries with the coefficient set to one.")
+                .ret("list[tuple[int, int, complex]]",
+                     "Entries as ``(row, column, value)`` tuples.")
+                .ex(DocString::Code{">>> pauli = PauliOperator('X 0', 2j)",
+                                    ">>> pauli.get_matrix_triplets_ignoring_coef()",
+                                    "[(0, 1, (1+0j)), (1, 0, (1+0j))]"})
+                .build_as_google_style()
+                .c_str())
         .def(nb::self * nb::self)
         .def(nb::self * StdComplex())
         .def(

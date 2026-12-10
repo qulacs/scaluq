@@ -30,6 +30,7 @@ public:
 
     using GateBase<Prec>::update_quantum_state;
 
+    [[nodiscard]] GateType gate_type() const override { return GateType::DenseMatrix; }
     std::shared_ptr<const GateBase<Prec>> get_inverse() const override;
 
     Matrix<Prec, Space> get_matrix_internal() const;
@@ -80,6 +81,7 @@ public:
 
     using GateBase<Prec>::update_quantum_state;
 
+    [[nodiscard]] GateType gate_type() const override { return GateType::SparseMatrix; }
     std::shared_ptr<const GateBase<Prec>> get_inverse() const override;
 
     Matrix<Prec, Space> get_matrix_internal() const;
@@ -100,6 +102,14 @@ public:
         ExecutionContext<Prec, ExecutionSpace::Default>& context) const override;
     void update_quantum_state(
         ExecutionContextBatched<Prec, ExecutionSpace::Default>& context) const override;
+#endif  // SCALUQ_USE_DEVICE
+    void update_quantum_state(
+        ExecutionContextDensityMatrix<Prec, ExecutionSpace::Host>& context) const override;
+    void update_quantum_state(
+        ExecutionContextDensityMatrix<Prec, ExecutionSpace::HostSerial>& context) const override;
+#ifdef SCALUQ_USE_DEVICE
+    void update_quantum_state(
+        ExecutionContextDensityMatrix<Prec, ExecutionSpace::Default>& context) const override;
 #endif  // SCALUQ_USE_DEVICE
 
     std::string to_string(const std::string& indent) const override;

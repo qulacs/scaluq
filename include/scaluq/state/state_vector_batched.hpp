@@ -90,6 +90,15 @@ public:
 
     void multiply_coef(const StdComplex& coef);
 
+    // Coefficients are ordered by batch index; no normalization is performed.
+    void multiply_coef(const std::vector<StdComplex>& coefs);
+    void add_state_vector_with_coef(const std::vector<StdComplex>& coefs,
+                                    const StateVectorBatched& states);
+    [[nodiscard]] StateVector<Prec, Space> get_linear_combination(
+        const std::vector<StdComplex>& coefs) const;
+    [[nodiscard]] static std::vector<StdComplex> inner_product(const StateVectorBatched& bra,
+                                                               const StateVectorBatched& ket);
+
     void load(const std::vector<std::vector<StdComplex>>& states);
 
     void load(const StateVectorBatched& other);
@@ -275,7 +284,7 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
         // State initialization methods
         .def("set_zero_state",
              &StateVectorBatched<Prec, Space>::set_zero_state,
-             DocString().desc("Initialize all states to |0...0⟩.").build_as_google_style().c_str())
+             DocString().desc("Initialize all states to ``|0...0⟩``.").build_as_google_style().c_str())
         .def("set_computational_basis",
              &StateVectorBatched<Prec, Space>::set_computational_basis,
              "basis"_a,
@@ -303,7 +312,7 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
                 .arg("n_qubits", "int", "Number of qubits per state.")
                 .arg(
                     "set_same_state", "bool", "Whether to set all states to the same random state.")
-                .arg("seed", "int, optional", "Random seed (default: random).")
+                .arg("seed", "int", true, "Random seed (default: random).")
                 .build_as_google_style()
                 .c_str())
         .def_static(
@@ -325,7 +334,7 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
                 .arg("n_qubits", "int", "Number of qubits per state.")
                 .arg(
                     "set_same_state", "bool", "Whether to set all states to the same random state.")
-                .arg("seed", "int, optional", "Random seed (default: random).")
+                .arg("seed", "int", true, "Random seed (default: random).")
                 .arg("precision", "str", true, "precision of the state vector")
                 .arg("space", "str", true, "execution space to allocate the state vector")
                 .ret("StateVectorBatched", "New batched state vector with random states.")
@@ -358,7 +367,7 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
              &StateVectorBatched<Prec, Space>::get_zero_probability,
              "target_qubit_index"_a,
              DocString()
-                 .desc("Get probability of measuring |0⟩ on specified qubit for each state.")
+                 .desc("Get probability of measuring ``|0⟩`` on specified qubit for each state.")
                  .arg("target_qubit_index", "int", "Index of qubit to measure.")
                  .ret("list[float]", "Probabilities for each state in batch.")
                  .build_as_google_style()
@@ -391,13 +400,14 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
             DocString()
                 .desc("Sample from the probability distribution of each state.")
                 .arg("sampling_count", "int", "Number of samples to take.")
-                .arg("seed", "int, optional", "Random seed (default: random).")
+                .arg("seed", "int", true, "Random seed (default: random).")
                 .ret("list[list[int]]", "Samples for each state in batch.")
                 .build_as_google_style()
                 .c_str())
         // State manipulation methods
         .def("add_state_vector_with_coef",
-             &StateVectorBatched<Prec, Space>::add_state_vector_with_coef,
+             nb::overload_cast<const StdComplex&, const StateVectorBatched<Prec, Space>&>(
+                 &StateVectorBatched<Prec, Space>::add_state_vector_with_coef),
              "coef"_a,
              "states"_a,
              DocString()
@@ -407,13 +417,37 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
                  .build_as_google_style()
                  .c_str())
         .def("multiply_coef",
-             &StateVectorBatched<Prec, Space>::multiply_coef,
+             nb::overload_cast<const StdComplex&>(&StateVectorBatched<Prec, Space>::multiply_coef),
              "coef"_a,
              DocString()
                  .desc("Multiply all states by a coefficient.")
                  .arg("coef", "complex", "Coefficient to multiply.")
                  .build_as_google_style()
                  .c_str())
+        .def("multiply_coef",
+             nb::overload_cast<const std::vector<StdComplex>&>(
+                 &StateVectorBatched<Prec, Space>::multiply_coef),
+             "coefs"_a,
+             "Multiply each batch state by its corresponding coefficient.")
+        .def("add_state_vector_with_coef",
+             nb::overload_cast<const std::vector<StdComplex>&,
+                               const StateVectorBatched<Prec, Space>&>(
+                 &StateVectorBatched<Prec, Space>::add_state_vector_with_coef),
+             "coefs"_a,
+             "states"_a,
+             "Add coefs[b] * states[b] to each batch state. Passing the same batch as states is "
+             "supported; partially overlapping storage is not.")
+        .def("get_linear_combination",
+             &StateVectorBatched<Prec, Space>::get_linear_combination,
+             "coefs"_a,
+             "Return sum_b coefs[b] * states[b] without normalization. "
+             "An empty batch returns the zero vector.")
+        .def_static("inner_product",
+                    &StateVectorBatched<Prec, Space>::inner_product,
+                    "bra"_a,
+                    "ket"_a,
+                    "Return sum_i conj(bra[b, i]) * ket[b, i] for each batch index. "
+                    "Products use the state precision and are accumulated in double precision.")
         // Data access methods
         .def(
             "load",
@@ -466,9 +500,7 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
              &StateVectorBatched<Prec, Space>::copy_to_default_space,
              DocString()
                  .desc("Return a deep copy in the default execution space.")
-                 .ret(std::string(":class:`scaluq.default.") + to_string(Prec) +
-                          ".StateVectorBatched`",
-                      "Copied batched state vector.")
+                 .ret(":class:`~scaluq.StateVectorBatched`", "Copied batched state vector.")
                  .build_as_google_style()
                  .c_str())
         .def(
@@ -476,8 +508,7 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
             &StateVectorBatched<Prec, Space>::copy_to_host_space,
             DocString()
                 .desc("Return a deep copy in the host execution space.")
-                .ret(std::string(":class:`scaluq.host.") + to_string(Prec) + ".StateVectorBatched`",
-                     "Copied batched state vector.")
+                .ret(":class:`~scaluq.StateVectorBatched`", "Copied batched state vector.")
                 .build_as_google_style()
                 .c_str())
         .def("to_string",
