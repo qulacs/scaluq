@@ -44,7 +44,11 @@ private:
         for (auto t = groups(g).begin; t < groups(g).end; ++t) {
             const auto& term = terms(t);
             const auto factor = to_reduction_complex<AccumFloat>(term.factor);
-            sum += (Kokkos::popcount(b & term.z) & 1) ? -factor : factor;
+            if ((Kokkos::popcount(b & term.z) & 1) != 0) {
+                sum -= factor;
+            } else {
+                sum += factor;
+            }
         }
         return Complex<Prec>(static_cast<Float<Prec>>(sum.real()),
                              static_cast<Float<Prec>>(sum.imag()));
