@@ -19,11 +19,12 @@ KOKKOS_INLINE_FUNCTION std::uint64_t mix_sampling_bits(std::uint64_t bits) {
 // Accumulate and sample in double so low-precision rounding cannot produce an
 // out-of-range sample. A positive finite total also permits unnormalized states.
 template <ExecutionSpace Space, typename Probability>
-std::vector<std::vector<std::uint64_t>> sample_probabilities(std::uint64_t batch_size,
-                                                             std::uint64_t dim,
-                                                             std::uint64_t count,
-                                                             std::optional<std::uint64_t> seed,
-                                                             Probability probability) {
+std::vector<std::vector<std::uint64_t>> sample_probabilities(
+    std::uint64_t batch_size,
+    std::uint64_t dim,
+    std::uint64_t count,
+    std::optional<std::uint64_t> seed,
+    Probability probability) {
     using Sp = SpaceType<Space>;
     using Policy = Kokkos::TeamPolicy<Sp>;
     if (!count || !batch_size) return std::vector<std::vector<std::uint64_t>>(batch_size);
@@ -36,15 +37,15 @@ std::vector<std::vector<std::uint64_t>> sample_probabilities(std::uint64_t batch
         throw std::length_error("Too many samples requested.");
     }
 
-    // Aim for enough teams to parallelize large states even when the batch is small.
+    // Target 128 teams to keep large states parallel even for small batches.
     constexpr std::uint64_t target_teams = 128;
     const auto blocks_per_state = 1 + (target_teams - 1) / batch_size;
     const auto desired_width = 1 + (dim - 1) / blocks_per_state;
+    // Bound block width to amortize team and offset-table overhead and cap work per team.
     const auto amplitudes_per_block =
         std::min(dim, std::bit_ceil(std::clamp<std::uint64_t>(desired_width, 1024, 16384)));
-    // Reduce the prefix table when scanning many more amplitudes than we draw.
-    const auto amplitudes_per_bin =
-        std::clamp<std::uint64_t>(std::bit_floor(dim / count), 1, 16);
+    // Use wider bins to shrink the prefix table, up to 16 amplitudes to bound per-shot work.
+    const auto amplitudes_per_bin = std::clamp<std::uint64_t>(std::bit_floor(dim / count), 1, 16);
     const auto bin_count = 1 + (dim - 1) / amplitudes_per_bin;
     const auto bins_per_block = 1 + (amplitudes_per_block - 1) / amplitudes_per_bin;
     const auto block_count = 1 + (bin_count - 1) / bins_per_block;
@@ -63,17 +64,20 @@ std::vector<std::vector<std::uint64_t>> sample_probabilities(std::uint64_t batch
             const auto block = team.league_rank() % block_count;
             const auto begin = block * bins_per_block;
             const auto end = Kokkos::min(begin + bins_per_block, bin_count);
-            Kokkos::parallel_scan(Kokkos::TeamThreadRange(team, begin, end),
-                                  [&](std::uint64_t bin, double& update, bool final) {
-                                      const auto begin = bin * amplitudes_per_bin;
-                                      const auto end = Kokkos::min(begin + amplitudes_per_bin, dim);
-                                      for (auto i = begin; i < end; ++i) {
-                                          const double p = probability(batch, i);
-                                          update += p < 0. ? std::numeric_limits<double>::quiet_NaN()
-                                                           : p;
-                                      }
-                                      if (final) tables(batch, bin + 1) = update;
-                                  });
+            Kokkos::parallel_scan(
+                Kokkos::TeamThreadRange(team, begin, end),
+                [&](std::uint64_t bin, double& update, bool final) {
+                    const auto first_basis = bin * amplitudes_per_bin;
+                    const auto end_basis = Kokkos::min(first_basis + amplitudes_per_bin, dim);
+                    // Both scan passes must add the same mass regardless of the incoming prefix.
+                    double bin_mass = 0.;
+                    for (auto i = first_basis; i < end_basis; ++i) {
+                        const double p = probability(batch, i);
+                        bin_mass += p < 0. ? std::numeric_limits<double>::quiet_NaN() : p;
+                    }
+                    update += bin_mass;
+                    if (final) tables(batch, bin + 1) = update;
+                });
         });
     const auto total_shots = batch_size * count;
     Kokkos::View<std::uint64_t*, Sp> samples(
@@ -83,22 +87,22 @@ std::vector<std::vector<std::uint64_t>> sample_probabilities(std::uint64_t batch
         Policy(batch_size, Kokkos::AUTO),
         KOKKOS_LAMBDA(const typename Policy::member_type& team) {
             const auto batch = team.league_rank();
-            Kokkos::parallel_scan(Kokkos::TeamThreadRange(team, block_count),
-                                  [&](std::uint64_t block, double& update, bool final) {
-                                      const auto offset = update;
-                                      const auto end = Kokkos::min((block + 1) * bins_per_block, bin_count);
-                                      update += tables(batch, end);
-                                      if (final) {
-                                          tables(batch, offsets_begin + block) = offset;
-                                          if (block + 1 == block_count) {
-                                              const bool valid =
-                                                  update > 0. &&
-                                                  update <= std::numeric_limits<double>::max();
-                                              samples(total_shots + batch) = valid;
-                                              tables(batch, limit_index) = valid ? Kokkos::nextafter(update, 0.) : 0.;
-                                          }
-                                      }
-                                  });
+            Kokkos::parallel_scan(
+                Kokkos::TeamThreadRange(team, block_count),
+                [&](std::uint64_t block, double& update, bool final) {
+                    const auto offset = update;
+                    const auto end = Kokkos::min((block + 1) * bins_per_block, bin_count);
+                    update += tables(batch, end);
+                    if (final) {
+                        tables(batch, offsets_begin + block) = offset;
+                        if (block + 1 == block_count) {
+                            const bool valid =
+                                update > 0. && update <= std::numeric_limits<double>::max();
+                            samples(total_shots + batch) = valid;
+                            tables(batch, limit_index) = valid ? Kokkos::nextafter(update, 0.) : 0.;
+                        }
+                    }
+                });
         });
     constexpr std::uint64_t rng_stride = 0x9e3779b97f4a7c15ULL;
     const auto key = mix_sampling_bits(resolve_seed(seed) + rng_stride);
@@ -132,11 +136,14 @@ std::vector<std::vector<std::uint64_t>> sample_probabilities(std::uint64_t batch
             }
             const auto first_basis = lo * amplitudes_per_bin;
             const auto last_basis = Kokkos::min(first_basis + amplitudes_per_bin, dim) - 1;
-            double local_cdf = lo == block_begin ? 0. : tables(batch, lo);
+            const double bin_base = lo == block_begin ? offset : offset + tables(batch, lo);
+            const double local_target = r - bin_base;
+            double local_prefix = 0.;
             auto basis = first_basis;
             for (; basis < last_basis; ++basis) {
-                local_cdf += probability(batch, basis);
-                if (offset + local_cdf > r) break;
+                local_prefix += probability(batch, basis);
+                // As in the bin search, equality advances past the prefix, including zeros.
+                if (local_prefix > local_target) break;
             }
             // Roundoff between bin prefixes and the local scan can leave a zero-weight tail.
             if (basis == last_basis) {
