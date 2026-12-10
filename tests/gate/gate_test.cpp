@@ -152,6 +152,15 @@ TYPED_TEST(GateTest, SparseMatrixInverseChecksInvertibility) {
                          gate::SparseMatrix<Prec, Space>({0}, small.sparseView())->get_inverse()),
                      std::runtime_error);
     }
+    if constexpr (Prec == Precision::F16 || Prec == Precision::BF16) {
+        // Keep the inputs normal while making the inverse overflow half precision.
+        constexpr double value = Prec == Precision::F16 ? 1e-4 : 1e-37;
+        ComplexMatrix small(2, 2);
+        small << value, value, value, value * (1.0 + 1.0 / 64.0);
+        EXPECT_THROW(static_cast<void>(
+                         gate::SparseMatrix<Prec, Space>({0}, small.sparseView())->get_inverse()),
+                     std::runtime_error);
+    }
 }
 
 template <Precision Prec, ExecutionSpace Space, Gate<Prec> (*QuantumGateConstructor)()>

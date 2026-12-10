@@ -1,5 +1,6 @@
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <scaluq/gate/gate_matrix.hpp>
 
 #ifndef SCALUQ_STATIC_ANALYSIS
@@ -293,7 +294,16 @@ std::shared_ptr<const GateBase<Prec>> SparseMatrixGateImpl<Prec, Space>::get_inv
             "SparseMatrixGate::get_inverse(): inverted matrix contains non-finite values.");
     }
     if constexpr (Prec != Precision::F64) {
-        const double limit = static_cast<double>(Kokkos::finite_max_v<Float<Prec>>);
+        // Use format limits directly because the backend half types differ.
+        constexpr double limit = [] {
+            if constexpr (Prec == Precision::F16) {
+                return 0x1.ffcp15;  // IEEE binary16
+            } else if constexpr (Prec == Precision::BF16) {
+                return 0x1.fep127;  // bfloat16
+            } else {
+                return static_cast<double>(std::numeric_limits<float>::max());
+            }
+        }();
         for (decltype(inverse.cols()) col = 0; col < inverse.cols(); ++col) {
             for (decltype(inverse.rows()) row = 0; row < inverse.rows(); ++row) {
                 const auto value = inverse(row, col);
