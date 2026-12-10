@@ -60,9 +60,8 @@ void StateVectorBatched<Prec, Space>::set_state_vector_at(std::uint64_t batch_id
             "Error: StateVectorBatched::set_state_vector(std::uint64_t, const StateVector&): "
             "Dimensions of source and destination views do not match.");
     }
-    Kokkos::deep_copy(ExecutionSpaceType{},
-                      Kokkos::subview(_raw, batch_id, Kokkos::ALL()),
-                      state._raw);
+    Kokkos::deep_copy(
+        ExecutionSpaceType{}, Kokkos::subview(_raw, batch_id, Kokkos::ALL()), state._raw);
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -85,8 +84,8 @@ StateVector<Prec, Space> StateVectorBatched<Prec, Space>::get_state_vector_at(
             "batch_id must be smaller than batch_size");
     }
     auto ret = StateVector<Prec, Space>::uninitialized_state(_n_qubits);
-    Kokkos::deep_copy(ExecutionSpaceType{}, ret._raw,
-                      Kokkos::subview(_raw, batch_id, Kokkos::ALL()));
+    Kokkos::deep_copy(
+        ExecutionSpaceType{}, ret._raw, Kokkos::subview(_raw, batch_id, Kokkos::ALL()));
     return ret;
 }
 
@@ -120,8 +119,8 @@ void StateVectorBatched<Prec, Space>::set_Haar_random_state(bool set_same_state,
         const auto raw = _raw;
         Kokkos::parallel_for(
             "Haar_random_state",
-            Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
-                {0, 0}, {_batch_size, _dim}),
+            Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>({0, 0},
+                                                                               {_batch_size, _dim}),
             KOKKOS_LAMBDA(std::uint64_t b, std::uint64_t i) {
                 raw(b, i) = internal::normal_complex<Prec>(rand_pool);
             });
@@ -316,9 +315,15 @@ std::vector<double> StateVectorBatched<Prec, Space>::get_marginal_probability(
     fixed_indices.reserve(measured_values.size());
     fixed_values.reserve(measured_values.size());
     for (std::uint64_t i = 0; i < measured_values.size(); ++i) {
-        if (measured_values[i] != StateVector<Prec, Space>::UNMEASURED) {
+        const auto measured_value = measured_values[i];
+        if (measured_value == 0 || measured_value == 1) {
             fixed_indices.push_back(i);
-            fixed_values.push_back(measured_values[i]);
+            fixed_values.push_back(measured_value);
+        } else if (measured_value != StateVector<Prec, Space>::UNMEASURED) {
+            throw std::runtime_error(
+                "Error: StateVectorBatched::get_marginal_probability(const "
+                "vector<std::uint64_t>&): Invalid qubit state specified. Each qubit state must "
+                "be 0, 1, or StateVector::UNMEASURED.");
         }
     }
     const auto fixed_mask = internal::vector_to_mask<false>(fixed_indices);
@@ -424,8 +429,8 @@ auto copy_to_space(const StateVectorBatched<Prec, Source>& src) {
     using SrcSpace = internal::SpaceType<Source>;
     using DstSpace = internal::SpaceType<Target>;
 
-    auto dst = StateVectorBatched<Prec, Target>::uninitialized_state(
-        src.batch_size(), src.n_qubits());
+    auto dst =
+        StateVectorBatched<Prec, Target>::uninitialized_state(src.batch_size(), src.n_qubits());
 
     if (std::is_same_v<typename SrcSpace::memory_space, typename DstSpace::memory_space> ||
         src._raw.span_is_contiguous()) {
@@ -434,8 +439,8 @@ auto copy_to_space(const StateVectorBatched<Prec, Source>& src) {
         Kokkos::View<internal::Complex<Prec>**, Kokkos::LayoutRight, SrcSpace> src_view(
             Kokkos::ViewAllocateWithoutInitializing("src_view"), src.batch_size(), src.dim());
         Kokkos::deep_copy(src_view, src._raw);
-        auto dst_view = Kokkos::create_mirror_view_and_copy(
-            typename DstSpace::memory_space{}, src_view);
+        auto dst_view =
+            Kokkos::create_mirror_view_and_copy(typename DstSpace::memory_space{}, src_view);
         Kokkos::deep_copy(dst._raw, dst_view);
     }
     return dst;

@@ -21,6 +21,27 @@ TYPED_TEST(StateVectorBatchedTest, HaarRandomStateNorm) {
     for (auto x : norms) ASSERT_NEAR(x, 1., eps<Prec>);
 }
 
+TYPED_TEST(StateVectorBatchedTest, SquaredNormAcrossTiles) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    const std::uint64_t batch_size = 2, n_qubits = 13;
+    const std::uint64_t dim = 1ULL << n_qubits;
+    const std::uint64_t tile_boundary = 4096;
+    std::vector amplitudes(batch_size, std::vector<StdComplex>(dim));
+    amplitudes[0][tile_boundary - 1] = 0.5;
+    amplitudes[0][tile_boundary] = 0.5;
+    amplitudes[1][tile_boundary - 1] = 0.5;
+    amplitudes[1][tile_boundary] = 1.0;
+
+    StateVectorBatched<Prec, Space> states(batch_size, n_qubits);
+    states.load(amplitudes);
+
+    const auto norms = states.get_squared_norm();
+    ASSERT_EQ(norms.size(), batch_size);
+    EXPECT_EQ(norms[0], 0.5);
+    EXPECT_EQ(norms[1], 1.25);
+}
+
 TYPED_TEST(StateVectorBatchedTest, LoadAndAmplitudes) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
@@ -197,6 +218,14 @@ TYPED_TEST(StateVectorBatchedTest, MarginalProbs) {
             ASSERT_NEAR(mg_probs[b], state.get_marginal_probability(targets), eps<Prec>);
         }
     }
+}
+
+TYPED_TEST(StateVectorBatchedTest, MarginalProbsRejectsInvalidMeasuredValue) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    const StateVectorBatched<Prec, Space> states(2, 1);
+
+    EXPECT_THROW((void)states.get_marginal_probability({3}), std::runtime_error);
 }
 
 TYPED_TEST(StateVectorBatchedTest, Entropy) {
