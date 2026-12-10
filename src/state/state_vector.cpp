@@ -21,7 +21,8 @@ template <Precision Prec, ExecutionSpace Space>
 StateVector<Prec, Space>::StateVector(typename StateVector<Prec, Space>::RawView view)
     : _dim(view.extent(0)), _raw(view) {
     if (!std::has_single_bit(_dim) || !view.data()) {
-        throw std::invalid_argument("StateVector requires a nonempty view with a power-of-two length.");
+        throw std::invalid_argument(
+            "StateVector requires a nonempty view with a power-of-two length.");
     }
     if (reinterpret_cast<std::uintptr_t>(view.data()) % Kokkos::Impl::MEMORY_ALIGNMENT != 0) {
         throw std::invalid_argument("StateVector requires an aligned view.");
@@ -133,7 +134,7 @@ double StateVector<Prec, Space>::get_squared_norm() const {
     Kokkos::parallel_reduce(
         "get_squared_norm",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t it, Accum& tmp) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t it, Accum & tmp) {
             tmp += static_cast<Accum>(internal::squared_norm(this->_raw[it]));
         },
         norm);
@@ -163,7 +164,7 @@ double StateVector<Prec, Space>::get_zero_probability(std::uint64_t target_qubit
     Kokkos::parallel_reduce(
         "zero_prob",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim >> 1),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Accum& lsum) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Accum & lsum) {
             std::uint64_t basis_0 = internal::insert_zero_to_basis_index(i, target_qubit_index);
             lsum += static_cast<Accum>(internal::squared_norm(this->_raw[basis_0]));
         },
@@ -184,9 +185,15 @@ double StateVector<Prec, Space>::get_marginal_probability(
     fixed_indices.reserve(measured_values.size());
     fixed_values.reserve(measured_values.size());
     for (std::uint64_t i = 0; i < measured_values.size(); ++i) {
-        if (measured_values[i] != UNMEASURED) {
+        const auto measured_value = measured_values[i];
+        if (measured_value == 0 || measured_value == 1) {
             fixed_indices.push_back(i);
-            fixed_values.push_back(measured_values[i]);
+            fixed_values.push_back(measured_value);
+        } else if (measured_value != UNMEASURED) {
+            throw std::runtime_error(
+                "Error: StateVector::get_marginal_probability(const vector<std::uint64_t>&): "
+                "Invalid qubit state specified. Each qubit state must be 0, 1, or "
+                "StateVector::UNMEASURED.");
         }
     }
     const auto fixed_mask = internal::vector_to_mask<false>(fixed_indices);
@@ -196,7 +203,7 @@ double StateVector<Prec, Space>::get_marginal_probability(
     Kokkos::parallel_reduce(
         "marginal_prob",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, _dim >> std::popcount(fixed_mask)),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Accum& lsum) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Accum & lsum) {
             const auto basis = internal::insert_zero_at_mask_positions(i, fixed_mask) | fixed_bits;
             lsum += static_cast<Accum>(internal::squared_norm(_raw[basis]));
         },
@@ -211,7 +218,7 @@ double StateVector<Prec, Space>::get_computational_basis_entropy() const {
     Kokkos::parallel_reduce(
         "get_computational_basis_entropy",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t idx, Accum& lsum) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx, Accum & lsum) {
             const FloatType prob = internal::squared_norm(_raw[idx]);
             if (prob > FloatType{0.0f}) {
                 lsum += static_cast<Accum>(-prob * internal::log2(prob));

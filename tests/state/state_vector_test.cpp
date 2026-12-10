@@ -250,6 +250,16 @@ TYPED_TEST(StateVectorTest, EntropyCalculation) {
     }
 }
 
+TYPED_TEST(StateVectorTest, GetMarginalProbabilityRejectsInvalidValue) {
+    using State = StateVector<TestFixture::Prec, TestFixture::Space>;
+    const State state(1);
+
+    EXPECT_THROW(static_cast<void>(state.get_marginal_probability({3})), std::runtime_error);
+    EXPECT_DOUBLE_EQ(state.get_marginal_probability({0}), 1.);
+    EXPECT_DOUBLE_EQ(state.get_marginal_probability({1}), 0.);
+    EXPECT_DOUBLE_EQ(state.get_marginal_probability({State::UNMEASURED}), 1.);
+}
+
 TYPED_TEST(StateVectorTest, GetMarginalProbability) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
