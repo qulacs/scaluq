@@ -626,6 +626,60 @@ TYPED_TEST(OperatorTest, GroupedPauliCachedAndStreaming) {
     }
 }
 
+TYPED_TEST(OperatorTest, GroupedPauliManyTermsInOneGroup) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    constexpr std::uint64_t n_qubits = 9;
+    constexpr std::uint64_t dim = 1ULL << n_qubits;
+    constexpr std::uint64_t cache_budget = dim * sizeof(scaluq::internal::Complex<Prec>);
+    std::vector<PauliOperator<Prec>> terms;
+    terms.reserve(dim);
+    for (std::uint64_t mask = 0; mask < dim; ++mask) {
+        terms.emplace_back(0, mask, 1.);
+    }
+    StateVector<Prec, Space> state(n_qubits);
+    for (std::uint64_t budget : {std::uint64_t{0}, cache_budget}) {
+        GroupedPauliOperator<Prec, Space> grouped(n_qubits, terms, budget);
+        EXPECT_EQ(grouped.n_groups(), 1);
+        EXPECT_EQ(grouped.is_cached(), budget != 0);
+        StateVector<Prec, Space> output(n_qubits);
+        output.set_zero_norm_state();
+        grouped.apply_add(state, output);
+        auto amplitudes = output.get_amplitudes();
+        EXPECT_EQ(amplitudes[0], StdComplex(512.));
+        for (std::uint64_t i = 1; i < dim; ++i) {
+            EXPECT_EQ(amplitudes[i], StdComplex(0.));
+        }
+        check_near<Prec>(grouped.get_expectation_value(state), StdComplex(512.));
+    }
+}
+
+TYPED_TEST(OperatorTest, GroupedPauliManyGroups) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    constexpr std::uint64_t n_qubits = 9;
+    constexpr std::uint64_t dim = 1ULL << n_qubits;
+    constexpr std::uint64_t cache_budget = dim * dim * sizeof(scaluq::internal::Complex<Prec>);
+    std::vector<PauliOperator<Prec>> terms;
+    terms.reserve(dim);
+    for (std::uint64_t mask = 0; mask < dim; ++mask) {
+        terms.emplace_back(mask, 0, 1.);
+    }
+    StateVector<Prec, Space> state(n_qubits);
+    state.load(std::vector<StdComplex>(dim, StdComplex(1.)));
+    for (std::uint64_t budget : {std::uint64_t{0}, cache_budget}) {
+        GroupedPauliOperator<Prec, Space> grouped(n_qubits, terms, budget);
+        EXPECT_EQ(grouped.n_groups(), dim);
+        EXPECT_EQ(grouped.is_cached(), budget != 0);
+        StateVector<Prec, Space> output(n_qubits);
+        output.set_zero_norm_state();
+        grouped.apply_add(state, output);
+        for (const auto& amplitude : output.get_amplitudes()) {
+            EXPECT_EQ(amplitude, StdComplex(512.));
+        }
+    }
+}
+
 TYPED_TEST(OperatorTest, GroupedPauliBoundaryCases) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;

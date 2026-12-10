@@ -83,7 +83,7 @@ list of `PauliOperator`s and groups terms with the same X/Y bit-flip mask.
 `output`. `input` and `output` must not overlap; passing the same state vector
 as both is undefined behavior. The class also provides
 `get_expectation_value(state)` and `get_transition_amplitude(bra, ket)`, both
-of which retain complex coefficients. No symmetry-based terms are discarded.
+of which retain complex coefficients.
 
 The cache budget is in bytes and covers the diagonal weight arrays, excluding
 term metadata. If all arrays fit, construction takes O(L 2^n) work and each

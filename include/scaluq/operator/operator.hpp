@@ -432,8 +432,12 @@ void bind_operator_operator_hpp(nb::module_& m) {
              "n_qubits"_a,
              "terms"_a,
              "cache_budget"_a = 0)
-        .def("n_groups", &GroupedPauliOperator<Prec, Space>::n_groups)
-        .def("is_cached", &GroupedPauliOperator<Prec, Space>::is_cached)
+        .def("n_groups",
+             &GroupedPauliOperator<Prec, Space>::n_groups,
+             "Get the number of distinct bit-flip masks.")
+        .def("is_cached",
+             &GroupedPauliOperator<Prec, Space>::is_cached,
+             "Return whether the diagonal weights are cached.")
         .def("apply_add",
              &GroupedPauliOperator<Prec, Space>::apply_add,
              "input"_a,
@@ -443,11 +447,13 @@ void bind_operator_operator_hpp(nb::module_& m) {
              "not overlap; passing the same state vector as both is undefined behavior.")
         .def("get_expectation_value",
              &GroupedPauliOperator<Prec, Space>::get_expectation_value,
-             "state"_a)
+             "state"_a,
+             "Get the expectation value of the operator with respect to a state vector.")
         .def("get_transition_amplitude",
              &GroupedPauliOperator<Prec, Space>::get_transition_amplitude,
              "bra"_a,
-             "ket"_a);
+             "ket"_a,
+             "Get the transition amplitude of the operator between the bra and ket states.");
     ground_state.def_ro("eigenvalue", &Operator<Prec, Space>::GroundState::eigenvalue)
         .def_ro("state", &Operator<Prec, Space>::GroundState::state)
         .def_ro("residual_norm", &Operator<Prec, Space>::GroundState::residual_norm)

@@ -3,12 +3,13 @@
 #include <scaluq/operator/grouped_pauli_operator.hpp>
 #include <scaluq/prec_space.hpp>
 #include <stdexcept>
+#include <type_traits>
 
 namespace scaluq {
 
 template <Precision Prec, ExecutionSpace Space>
 void GroupedPauliOperator<Prec, Space>::check(const StateVector<Prec, Space>& state) const {
-    if (state.n_qubits() != n_qubits_) {
+    if (state.n_qubits() != _n_qubits) {
         throw std::invalid_argument("GroupedPauliOperator: incompatible qubit count");
     }
 }
@@ -18,11 +19,11 @@ GroupedPauliOperator<Prec, Space>::GroupedPauliOperator(
     std::uint64_t n_qubits,
     const std::vector<PauliOperator<Prec>>& input,
     std::uint64_t cache_budget)
-    : n_qubits_(n_qubits) {
+    : _n_qubits(n_qubits) {
     if (n_qubits >= 63) {
         throw std::invalid_argument("GroupedPauliOperator: too many qubits");
     }
-    dim_ = 1ULL << n_qubits;
+    _dim = 1ULL << n_qubits;
     using Group = internal::GroupedPauliGroup;
     using Term = internal::GroupedPauliTerm<Prec>;
     std::map<std::uint64_t, std::vector<Term>> grouped;
@@ -42,18 +43,18 @@ GroupedPauliOperator<Prec, Space>::GroupedPauliOperator(
         terms.insert(terms.end(), values.begin(), values.end());
         groups.push_back({x, begin, terms.size()});
     }
-    weights_.groups = internal::convert_vector_to_view<Group, Space>(groups);
-    weights_.terms = internal::convert_vector_to_view<Term, Space>(terms);
-    if (!groups.empty() && dim_ <= cache_budget / sizeof(Complex) / groups.size()) {
-        weights_.cache = decltype(weights_.cache)(
-            Kokkos::ViewAllocateWithoutInitializing("grouped_pauli_cache"), groups.size(), dim_);
+    _weights.groups = internal::convert_vector_to_view<Group, Space>(groups);
+    _weights.terms = internal::convert_vector_to_view<Term, Space>(terms);
+    if (!groups.empty() && _dim <= cache_budget / sizeof(Complex) / groups.size()) {
+        _weights.cache = decltype(_weights.cache)(
+            Kokkos::ViewAllocateWithoutInitializing("grouped_pauli_cache"), groups.size(), _dim);
         Kokkos::parallel_for(
             "GroupedPauliOperator::cache",
             Kokkos::MDRangePolicy<Exec,
                                   Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
                 {0, 0},
-                {static_cast<std::int64_t>(groups.size()), static_cast<std::int64_t>(dim_)}),
-            weights_);
+                {static_cast<std::int64_t>(groups.size()), static_cast<std::int64_t>(_dim)}),
+            _weights);
     }
 }
 
@@ -65,18 +66,25 @@ void GroupedPauliOperator<Prec, Space>::apply_add(const StateVector<Prec, Space>
     check(output);
     auto ng = n_groups();
     if (ng == 0) return;
-    auto weights = weights_;
-    internal::Complex<Prec> factor(coef);
+    using AccumFloat = std::conditional_t<Prec == Precision::F64, double, float>;
+    using AccumComplex = Kokkos::complex<AccumFloat>;
+    auto weights = _weights;
+    const AccumComplex factor(static_cast<AccumFloat>(coef.real()),
+                              static_cast<AccumFloat>(coef.imag()));
     Kokkos::parallel_for(
         "GroupedPauliOperator::apply_add",
-        Kokkos::RangePolicy<Exec>(0, dim_),
+        Kokkos::RangePolicy<Exec>(0, _dim),
         KOKKOS_LAMBDA(std::uint64_t i) {
-            Complex sum = 0.;
+            AccumComplex sum(0, 0);
             for (std::uint64_t g = 0; g < ng; ++g) {
                 auto b = i ^ weights.groups(g).x;
-                sum += weights.get(g, b) * input.at_unsafe(b);
+                sum += internal::to_reduction_complex<AccumFloat>(weights.get(g, b)) *
+                       internal::to_reduction_complex<AccumFloat>(input.at_unsafe(b));
             }
-            output.at_unsafe(i) += factor * sum;
+            auto& amplitude = output.at_unsafe(i);
+            const auto value = internal::to_reduction_complex<AccumFloat>(amplitude) + factor * sum;
+            amplitude = Complex(static_cast<internal::Float<Prec>>(value.real()),
+                                static_cast<internal::Float<Prec>>(value.imag()));
         });
 }
 
@@ -87,11 +95,11 @@ StdComplex GroupedPauliOperator<Prec, Space>::get_transition_amplitude(
     check(ket);
     auto ng = n_groups();
     if (ng == 0) return StdComplex(0.);
-    auto weights = weights_;
+    auto weights = _weights;
     Kokkos::complex<double> result{};
     Kokkos::parallel_reduce(
         "GroupedPauliOperator::transition",
-        Kokkos::RangePolicy<Exec>(0, dim_),
+        Kokkos::RangePolicy<Exec>(0, _dim),
         KOKKOS_LAMBDA(std::uint64_t b, Kokkos::complex<double>& sum) {
             for (std::uint64_t g = 0; g < ng; ++g) {
                 const Complex term = internal::conj(bra.at_unsafe(b ^ weights.groups(g).x)) *
@@ -99,7 +107,7 @@ StdComplex GroupedPauliOperator<Prec, Space>::get_transition_amplitude(
                 sum += internal::to_complex_double(term);
             }
         },
-        internal::Sum<Kokkos::complex<double>, Space>(result));
+        result);
     return static_cast<StdComplex>(result);
 }
 
