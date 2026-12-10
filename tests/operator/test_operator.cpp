@@ -1,11 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <Eigen/Eigenvalues>
 #include <cmath>
 #include <cstdlib>
 #include <random>
-#include <string>
-#include <Eigen/Eigenvalues>
 #include <scaluq/operator/operator.hpp>
+#include <string>
 
 #include "../test_environment.hpp"
 #include "../util/util.hpp"
@@ -164,14 +164,43 @@ TYPED_TEST(OperatorTest, BatchedExpectationValueAcrossTiles) {
 
     StateVectorBatched<Prec, Space> states(2, n_qubits);
     states.load(amplitudes);
-    const Operator<Prec, Space> op(std::vector<PauliOperator<Prec>>{
-        PauliOperator<Prec>("X 0"), PauliOperator<Prec>("Y 0", StdComplex{0.5, 0.25}),
-        PauliOperator<Prec>("Z 11", 2.)});
+    const Operator<Prec, Space> op(
+        std::vector<PauliOperator<Prec>>{PauliOperator<Prec>("X 0"),
+                                         PauliOperator<Prec>("Y 0", StdComplex{0.5, 0.25}),
+                                         PauliOperator<Prec>("Z 11", 2.)});
 
     const auto values = op.get_expectation_value(states);
     ASSERT_EQ(values.size(), 2);
     EXPECT_NEAR(std::abs(values[0] - StdComplex{1., 0.}), 0., eps<Prec>);
     EXPECT_NEAR(std::abs(values[1] - StdComplex{-1.5, 0.25}), 0., eps<Prec>);
+}
+
+TYPED_TEST(OperatorTest, BatchedExpectationValueAccumulatesBf16Tiles) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    if constexpr (Prec == Precision::BF16) {
+        constexpr std::uint64_t n_qubits = 24;
+        constexpr std::uint64_t tile_width = 16384;
+        constexpr std::uint64_t tile_count = 512;
+        StateVectorBatched<Prec, Space> states(1, n_qubits);
+        states.set_zero_norm_state();
+        auto state = states.view_state_vector_at(0);
+
+        // Each tile contributes exactly 1/512, so this isolates rounding in the final sum.
+        for (std::uint64_t tile = 0; tile < tile_count; ++tile) {
+            const auto basis = 2 * (tile_width * tile + tile);
+            state.set_amplitude_at(basis, 1. / 32);
+            state.set_amplitude_at(basis + 1, 1. / 32);
+        }
+
+        const Operator<Prec, Space> identity({PauliOperator<Prec>()});
+        const auto values = identity.get_expectation_value(states);
+        ASSERT_EQ(values.size(), 1);
+        EXPECT_NEAR(values[0].real(), 1., 1e-6);
+        EXPECT_NEAR(values[0].imag(), 0., 1e-6);
+    } else {
+        GTEST_SKIP() << "This regression test requires BF16.";
+    }
 }
 
 TYPED_TEST(OperatorTest, ParallelExpectationValue) {
@@ -453,8 +482,7 @@ TYPED_TEST(OperatorTest, GroundStateArnoldiMethod) {
         GTEST_SKIP() << "Randomized ground-state accuracy is not tested for F16/BF16.";
     } else {
         check_random_ground_state<Prec, Space>([](const auto& op, const auto& state) {
-            return op.solve_ground_state_by_arnoldi_method(
-                state, Prec == Precision::F64 ? 60 : 20);
+            return op.solve_ground_state_by_arnoldi_method(state, Prec == Precision::F64 ? 60 : 20);
         });
     }
 }

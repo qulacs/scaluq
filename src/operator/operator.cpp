@@ -1,12 +1,11 @@
 #include <Eigen/Eigenvalues>
-#include <scaluq/operator/operator.hpp>
-#include <scaluq/prec_space.hpp>
-#include <scaluq/util/math.hpp>
-
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <scaluq/operator/operator.hpp>
+#include <scaluq/prec_space.hpp>
+#include <scaluq/util/math.hpp>
 
 namespace scaluq {
 template <>
@@ -110,11 +109,10 @@ struct CountInvalidOperatorTerms {
 template <>
 void Operator<internal::Prec, internal::Space>::check_qubit_count(std::uint64_t n_qubits) const {
     std::uint64_t invalid_count = 0;
-    Kokkos::parallel_reduce(
-        "check_operator_qubits",
-        Kokkos::RangePolicy<ExecutionSpaceType>(0, _terms.size()),
-        internal::CountInvalidOperatorTerms{_terms, n_qubits},
-        invalid_count);
+    Kokkos::parallel_reduce("check_operator_qubits",
+                            Kokkos::RangePolicy<ExecutionSpaceType>(0, _terms.size()),
+                            internal::CountInvalidOperatorTerms{_terms, n_qubits},
+                            invalid_count);
     if (invalid_count) throw std::invalid_argument("Operator acts on a qubit outside the state.");
 }
 
@@ -318,8 +316,8 @@ std::vector<StdComplex> Operator<internal::Prec, internal::Space>::get_expectati
     const auto term_jobs = batch_size * nterms;
     const auto desired_tiles = 1 + (target_teams - 1) / term_jobs;
     const auto desired_width = 1 + (pair_count - 1) / desired_tiles;
-    const auto tile_width = std::min(
-        pair_count, std::bit_ceil(std::clamp<std::uint64_t>(desired_width, 1024, 16384)));
+    const auto tile_width =
+        std::min(pair_count, std::bit_ceil(std::clamp<std::uint64_t>(desired_width, 1024, 16384)));
     const auto tile_count = pair_count / tile_width;
     const auto partials_per_state = nterms * tile_count;
     Kokkos::View<ComplexType**, Kokkos::LayoutRight, ExecutionSpaceType> partials(
@@ -341,8 +339,8 @@ std::vector<StdComplex> Operator<internal::Prec, internal::Space>::get_expectati
             const auto phase_flip_mask = term._phase_flip_mask;
             const auto coef = term._coef;
             const auto pivot = bit_flip_mask ? Kokkos::bit_width(bit_flip_mask) - 1 : 0;
-            const auto phase = internal::PHASE_90ROT<internal::Prec>()[
-                Kokkos::popcount(bit_flip_mask & phase_flip_mask) % 4];
+            const auto phase = internal::PHASE_90ROT<
+                internal::Prec>()[Kokkos::popcount(bit_flip_mask & phase_flip_mask) % 4];
             const auto row = Kokkos::subview(amplitudes, batch_id, Kokkos::ALL());
 
             ComplexType sum;
@@ -378,11 +376,13 @@ std::vector<StdComplex> Operator<internal::Prec, internal::Space>::get_expectati
         "get_expectation_value",
         Kokkos::RangePolicy<ExecutionSpaceType>(0, batch_size),
         KOKKOS_LAMBDA(std::uint64_t batch_id) {
-            ComplexType sum = 0;
+            Kokkos::complex<double> sum{};
             for (std::uint64_t partial_id = 0; partial_id < partials_per_state; ++partial_id) {
-                sum += partials(batch_id, partial_id);
+                const auto partial = partials(batch_id, partial_id);
+                sum += Kokkos::complex<double>(static_cast<double>(partial.real()),
+                                               static_cast<double>(partial.imag()));
             }
-            res(batch_id) = Kokkos::complex<double>(sum.real(), sum.imag());
+            res(batch_id) = sum;
         });
     auto res_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), res);
     return std::vector<StdComplex>(res_h.data(), res_h.data() + res_h.size());
@@ -671,7 +671,8 @@ Operator<internal::Prec, internal::Space>::solve_ground_state_by_arnoldi_method(
     auto eigenvalues = solver.eigenvalues();
     auto eigenvectors = solver.eigenvectors();
     auto minimum_eigenvalue_index =
-        std::ranges::min_element(eigenvalues, [](const double& a, const double& b) { return a < b; }) -
+        std::ranges::min_element(eigenvalues,
+                                 [](const double& a, const double& b) { return a < b; }) -
         eigenvalues.begin();
     auto ground_state = StateVector<internal::Prec, internal::Space>::uninitialized_state(nqubits);
     ground_state.set_zero_norm_state();
