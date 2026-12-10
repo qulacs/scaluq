@@ -174,6 +174,9 @@ inline Gate<Prec> P1(std::uint64_t target,
         internal::vector_to_mask(controls),
         internal::vector_to_mask(controls, control_values));
 }
+/// Creates a computational-basis measurement gate.
+/// For a DensityMatrix with positive finite trace, outcome probabilities are normalized by
+/// the trace. The selected outcome is normalized to trace 1.
 template <Precision Prec>
 inline Gate<Prec> Measurement(std::uint64_t target,
                               std::uint64_t classical_bit,
@@ -787,11 +790,13 @@ void bind_gate_gate_factory_hpp(nb::module_& mgate) {
         DocString()
             .desc("Generate computational-basis measurement gate.")
             .note("Applying this gate requires a classical register whose size is greater than "
-                  "`classical_bit`. If `reset` is true, the target qubit is reset to |0> after "
+                  "`classical_bit`. If `reset` is true, the target qubit is reset to ``|0>`` after "
                   "the measurement.")
+            .note("For a DensityMatrix with positive finite trace, outcome probabilities are "
+                  "normalized by the trace. The selected outcome is normalized to trace 1.")
             .arg("target", "int", "Target qubit index")
             .arg("classical_bit", "int", "Destination classical bit index")
-            .arg("reset", "bool", true, "Whether to reset the target qubit to |0>")
+            .arg("reset", "bool", true, "Whether to reset the target qubit to ``|0>``")
             .arg("precision", "str", true, "Precision of the gate. Default is 'f64'.")
             .ret("Gate", "Measurement gate instance")
             .ex(DocString::Code({">>> gate = Measurement(0, 1)"}))
@@ -1133,6 +1138,8 @@ void bind_gate_gate_factory_hpp(nb::module_& mgate) {
               DocString()
                   .desc("Generate general :class:`~scaluq.Gate` class instance of "
                         ":class:`~scaluq.PauliRotationGate`. Performs Pauli rotation operation.")
+                  .desc("The Pauli operator coefficient multiplies the rotation angle in "
+                        "$e^{-i\\theta P/2}$.")
                   .note("If you need to use functions specific to the "
                         ":class:`~scaluq.PauliRotationGate` "
                         "class, please downcast it.")

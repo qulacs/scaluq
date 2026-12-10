@@ -55,6 +55,14 @@ foreach(LIBRARY IN LISTS SCALUQ_LIBRARIES)
     endif()
 endforeach()
 
+# IntelLLVM can spend minutes optimizing the SYCL F16 parametric Pauli kernels
+# at -O3. A source option overrides the inherited optimization flag.
+if(SCALUQ_USE_SYCL AND SCALUQ_FLOAT16 AND CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/gate/param_gate_pauli.cpp
+        DIRECTORY ${PROJECT_SOURCE_DIR} APPEND PROPERTY COMPILE_OPTIONS
+        "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,scaluq_default_f16>>:-O1>")
+endif()
+
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/scaluq DESTINATION include/scaluq)
 install(TARGETS scaluq ${SCALUQ_LIBRARIES} kokkos kokkoscore kokkoscontainers kokkosalgorithms kokkossimd nlohmann_json EXPORT scaluqTargets LIBRARY DESTINATION lib PUBLIC_HEADER DESTINATION include)
 install(EXPORT scaluqTargets FILE scaluq-config.cmake DESTINATION share/cmake/scaluq/ NAMESPACE scaluq::)

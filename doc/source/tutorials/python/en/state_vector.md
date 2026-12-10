@@ -35,7 +35,7 @@ State vector :
 
 {func}`get_amplitudes <scaluq.StateVector>` returns the content of StateVector as type `list[complex]`.
 
-{func}`get_squared_norm()` returns the squared norm of the state $\braket{\phi, \phi}$ which must be equal to $1$ with normalized states.
+{meth}`get_squared_norm <scaluq.StateVector.get_squared_norm>` returns the squared norm of the state $\braket{\phi, \phi}$ which must be equal to $1$ with normalized states.
 
 ## Initializing StateVector
 
@@ -167,7 +167,7 @@ The result is specified by a list of integer with length `n`. $i$-th value of el
 - `1`: $i$-th qubit is measured and the result is $1$.
 - {func}`StateVector.UNMEASURED <scaluq.StateVector.UNMEASURED>`: $i$-th qubit is not measured.
 
-{func}`get_entropy <scaluq.StateVector.get_entropy>` is used to get the entropy of the vector, which is calculated by $\sum_i -p_i \log_2 p_i$ ($p_i$ ($0\leq i<2^n$) is $|v_i|^2$ with $v_i$ is the $i$-th amplitude of the vector).
+{meth}`get_computational_basis_entropy <scaluq.StateVector.get_computational_basis_entropy>` is used to get the entropy of the vector, which is calculated by $\sum_i -p_i \log_2 p_i$ ($p_i$ ($0\leq i<2^n$) is $|v_i|^2$ with $v_i$ is the $i$-th amplitude of the vector).
 
 {func}`sampling <scaluq.StateVector.sampling>` is used to perform sampling on the vector.
 With passing the number of sampling as `sampling_count`, a list of integers with length `sampling_count` is returned.
@@ -189,4 +189,50 @@ assert abs(state.get_marginal_probability([1, StateVector.UNMEASURED]) - (abs(ve
 zero probability of 0: 0.25
 zero probability of 1: 0.25
 marginal probability of [1, UNMEASURED]: 0.7499999999999999
+```
+
+### Transferring and selecting amplitudes
+
+For `f32` and `f64` states, `get_amplitudes_numpy()` returns an independent,
+contiguous NumPy array with the native `complex64` or `complex128` dtype.
+`load(array)` also accepts a one-dimensional NumPy array of the state dimension
+and copies it directly into the state, converting it to the native dtype and
+C-contiguous layout first if needed. These paths avoid creating Python complex
+objects for every amplitude.
+
+`get_amplitudes(start, count)` reads a contiguous range within the state dimension.
+
+`extract_substate(fixed_qubits, values)` fixes the listed qubits to 0 or 1 and
+returns the remaining qubits in ascending original index order. It does not
+normalize the result. Conversely, `embed_substate(small, target_qubits)`
+replaces the state with `small` mapped onto the listed qubits, where entry `j`
+of the list is qubit `j` of `small`; all other qubits are zero.
+
+### Weighted operations on batches
+
+For a `StateVectorBatched`, `get_linear_combination(coefs)` returns a new state
+`sum_b coefs[b] * states[b]`, without normalization. An empty batch returns a
+zero state with the same number of qubits. `multiply_coef(coefs)` scales each
+batch entry by its corresponding coefficient; `add_state_vector_with_coef(coefs,
+other)` adds the corresponding weighted entries of `other`. The coefficient
+count must match the batch size and both batches must have matching dimensions.
+
+`StateVectorBatched.inner_product(bra, ket)` returns one complex inner product
+per batch entry, with the first argument conjugated. Both batches must have the
+same precision, execution space, batch size, and number of qubits. Each complex
+product is computed in the state's precision and accumulated in double precision.
+
+### Applying diagonal operators
+
+Precompute the diagonal of a sum of Z strings once and reuse it across states.
+`state.multiply_elementwise(diagonal)` applies the diagonal in place by
+multiplying each amplitude by its corresponding weight.
+
+```python
+state = StateVector(2)
+state.load([1, 2, 3, 4])
+diagonal = StateVector(2)
+# Diagonal of 0.5 Z0 + 0.25 Z1, in little-endian basis order.
+diagonal.load([0.75, -0.25, 0.25, -0.75])
+state.multiply_elementwise(diagonal)
 ```
