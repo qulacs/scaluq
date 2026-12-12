@@ -184,6 +184,88 @@ TYPED_TEST(OperatorTest, CheckBatchedExpectationValue) {
     }
 }
 
+TYPED_TEST(OperatorTest, BatchedExpectationValueAcrossTiles) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    constexpr std::uint64_t n_qubits = 12;
+    constexpr auto dim = 1ULL << n_qubits;
+    constexpr auto half = dim / 2;
+    std::vector<std::vector<StdComplex>> amplitudes(2, std::vector<StdComplex>(dim));
+
+    // The first state has support in both tiles, the second only in the upper tile.
+    amplitudes[0][0] = amplitudes[0][1] = amplitudes[0][half] = amplitudes[0][half + 1] = 0.5;
+    amplitudes[1][half] = amplitudes[1][half + 2] = 0.5;
+    amplitudes[1][half + 1] = amplitudes[1][half + 3] = StdComplex{0., 0.5};
+
+    StateVectorBatched<Prec, Space> states(2, n_qubits);
+    states.load(amplitudes);
+    const Operator<Prec, Space> op(
+        std::vector<PauliOperator<Prec>>{PauliOperator<Prec>("X 0"),
+                                         PauliOperator<Prec>("Y 0", StdComplex{0.5, 0.25}),
+                                         PauliOperator<Prec>("Z 11", 2.)});
+
+    const auto values = op.get_expectation_value(states);
+    ASSERT_EQ(values.size(), 2);
+    EXPECT_NEAR(std::abs(values[0] - StdComplex{1., 0.}), 0., eps<Prec>);
+    EXPECT_NEAR(std::abs(values[1] - StdComplex{-1.5, 0.25}), 0., eps<Prec>);
+}
+
+TYPED_TEST(OperatorTest, BatchedExpectationValueAccumulatesBf16Tiles) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    if constexpr (Prec == Precision::BF16) {
+        constexpr std::uint64_t n_qubits = 24;
+        constexpr std::uint64_t tile_width = 16384;
+        constexpr std::uint64_t tile_count = 512;
+        StateVectorBatched<Prec, Space> states(1, n_qubits);
+        states.set_zero_norm_state();
+        auto state = states.view_state_vector_at(0);
+
+        // Each tile contributes exactly 1/512, so this isolates rounding in the final sum.
+        for (std::uint64_t tile = 0; tile < tile_count; ++tile) {
+            const auto basis = 2 * (tile_width * tile + tile);
+            state.set_amplitude_at(basis, 1. / 32);
+            state.set_amplitude_at(basis + 1, 1. / 32);
+        }
+
+        const Operator<Prec, Space> identity({PauliOperator<Prec>()});
+        const auto values = identity.get_expectation_value(states);
+        ASSERT_EQ(values.size(), 1);
+        EXPECT_NEAR(values[0].real(), 1., 1e-6);
+        EXPECT_NEAR(values[0].imag(), 0., 1e-6);
+    } else {
+        GTEST_SKIP() << "This regression test requires BF16.";
+    }
+}
+
+TYPED_TEST(OperatorTest, BatchedExpectationValueAccumulatesWithinTiles) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    constexpr std::uint64_t batch_size = 2;
+    constexpr std::uint64_t n_qubits = 12;
+    constexpr auto dim = 1ULL << n_qubits;
+    constexpr double amplitude = 1. / 64;
+    std::vector amplitudes(batch_size, std::vector<StdComplex>(dim, amplitude));
+
+    // Move five contributions to the upper half without changing the second state's norm.
+    // Its tile sums straddle 1/2 and round asymmetrically if stored in BF16.
+    for (std::uint64_t i = 0; i < 5; ++i) {
+        amplitudes[1][i] = 0.;
+        amplitudes[1][dim / 2 + i] = StdComplex{amplitude, amplitude};
+    }
+
+    StateVectorBatched<Prec, Space> states(batch_size, n_qubits);
+    states.load(amplitudes);
+    const Operator<Prec, Space> identity({PauliOperator<Prec>()});
+
+    const auto values = identity.get_expectation_value(states);
+    ASSERT_EQ(values.size(), batch_size);
+    for (const auto& value : values) {
+        EXPECT_NEAR(value.real(), 1., 1e-6);
+        EXPECT_NEAR(value.imag(), 0., 1e-6);
+    }
+}
+
 TYPED_TEST(OperatorTest, ParallelExpectationValue) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
