@@ -1,3 +1,6 @@
+#include <bit>
+#include <cmath>
+#include <limits>
 #include <scaluq/gate/gate_matrix.hpp>
 
 #ifndef SCALUQ_STATIC_ANALYSIS
@@ -270,7 +273,50 @@ SparseMatrixGateImpl<Prec, Space>::SparseMatrixGateImpl(std::uint64_t target_mas
       num_nnz(mat.nonZeros()) {}
 template <Precision Prec, ExecutionSpace Space>
 std::shared_ptr<const GateBase<Prec>> SparseMatrixGateImpl<Prec, Space>::get_inverse() const {
-    throw std::runtime_error("inverse of sparse matrix gate is currently not available.");
+    const auto target_count = std::popcount(this->_target_mask);
+    if (target_count >= 64 || _matrix._rows != (std::uint64_t{1} << target_count) ||
+        _matrix._cols != _matrix._rows) {
+        throw std::runtime_error(
+            "SparseMatrixGate::get_inverse(): matrix dimensions must match the number of targets.");
+    }
+    const ComplexMatrix mat = get_matrix();
+    if (!mat.allFinite()) {
+        throw std::runtime_error(
+            "SparseMatrixGate::get_inverse(): matrix contains non-finite values.");
+    }
+    const Eigen::FullPivLU<ComplexMatrix> decomposition(mat);
+    if (!decomposition.isInvertible()) {
+        throw std::runtime_error("SparseMatrixGate::get_inverse(): matrix is singular.");
+    }
+    const ComplexMatrix inverse = decomposition.inverse();
+    if (!inverse.allFinite()) {
+        throw std::runtime_error(
+            "SparseMatrixGate::get_inverse(): inverted matrix contains non-finite values.");
+    }
+    if constexpr (Prec != Precision::F64) {
+        // Use format limits directly because the backend half types differ.
+        constexpr double limit = [] {
+            if constexpr (Prec == Precision::F16) {
+                return 0x1.ffcp15;  // IEEE binary16
+            } else if constexpr (Prec == Precision::BF16) {
+                return 0x1.fep127;  // bfloat16
+            } else {
+                return static_cast<double>(std::numeric_limits<float>::max());
+            }
+        }();
+        for (decltype(inverse.cols()) col = 0; col < inverse.cols(); ++col) {
+            for (decltype(inverse.rows()) row = 0; row < inverse.rows(); ++row) {
+                const auto value = inverse(row, col);
+                if (std::abs(value.real()) > limit || std::abs(value.imag()) > limit) {
+                    throw std::runtime_error(
+                        "SparseMatrixGate::get_inverse(): inverse exceeds the gate precision.");
+                }
+            }
+        }
+    }
+    // The inverse of a sparse matrix is generally dense, so return a dense matrix gate.
+    return std::make_shared<const DenseMatrixGateImpl<Prec, Space>>(
+        this->_target_mask, this->_control_mask, this->_control_value_mask, inverse);
 }
 template <Precision Prec, ExecutionSpace Space>
 Matrix<Prec, Space> SparseMatrixGateImpl<Prec, Space>::get_matrix_internal() const {

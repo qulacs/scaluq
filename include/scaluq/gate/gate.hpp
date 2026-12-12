@@ -935,7 +935,9 @@ void register_gate_common_methods(nb::class_<GateT>& c) {
             },
             ([]() {
                 auto ds = DocString().desc(
-                    "Return the inverse gate. Raises RuntimeError if no inverse is available.");
+                    "Return the inverse gate. For a sparse matrix gate, the result is a "
+                    "Gate with gate type DenseMatrix. Raises RuntimeError if no inverse is "
+                    "available.");
                 if constexpr (is_base_gate) {
                     ds.ex(DocString::Code({">>> s = S(0)",
                                            ">>> print(s.get_inverse())",
