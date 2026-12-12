@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <scaluq/circuit/circuit.hpp>
 #include <scaluq/gate/gate_factory.hpp>
 #include <scaluq/gate/param_gate_factory.hpp>
@@ -156,8 +158,7 @@ void param_circuit_batched_test() {
                 std::uint64_t control = random.int32() % n_qubits;
                 std::uint64_t target = random.int32() % (n_qubits - 1);
                 if (target == control) target = n_qubits - 1;
-                for (auto& circuit : circuits)
-                    circuit.add_gate(gate::CX<Prec>(control, target));
+                for (auto& circuit : circuits) circuit.add_gate(gate::CX<Prec>(control, target));
                 pcircuit.add_gate(gate::CX<Prec>(control, target));
             }
         };
@@ -195,6 +196,44 @@ TYPED_TEST(ParamCircuitTest, ApplyParamCircuitBatched) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
     param_circuit_batched_test<Prec, Space>();
+}
+
+TYPED_TEST(ParamCircuitTest, ApplyBatchedRotationsAcrossTiles) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    constexpr std::uint64_t n_qubits = 12;  // Two 1024-item tiles per row.
+    const std::vector<double> angles{-1.25, 0.75};
+    StateVectorBatched<Prec, Space> initial_states(angles.size(), n_qubits);
+    const double amplitude = 1. / std::sqrt(initial_states.dim());
+    initial_states.load({
+        std::vector<StdComplex>(initial_states.dim(), StdComplex{amplitude, 0.}),
+        std::vector<StdComplex>(initial_states.dim(), StdComplex{0., amplitude}),
+    });
+    const PauliOperator<Prec> pauli("X 2 Y 7 Z 11");
+    const std::pair<const char*, ParamGate<Prec>> rotations[] = {
+        {"RX", gate::ParamRX<Prec>(0)},
+        {"RY", gate::ParamRY<Prec>(5)},
+        {"RZ", gate::ParamRZ<Prec>(11)},
+        {"PauliRotation", gate::ParamPauliRotation<Prec>(pauli)},
+    };
+    constexpr double tolerance = std::min(eps<Prec>, 5e-4);
+
+    for (const auto& [name, rotation] : rotations) {
+        SCOPED_TRACE(name);
+        auto states = initial_states.copy();
+        rotation->update_quantum_state(states, angles);
+        const auto actual = states.get_amplitudes();
+        for (std::uint64_t row = 0; row < states.batch_size(); ++row) {
+            SCOPED_TRACE(row);
+            auto state = initial_states.get_state_vector_at(row);
+            rotation->update_quantum_state(state, angles[row]);
+            const auto expected = state.get_amplitudes();
+            for (std::uint64_t index = 0; index < state.dim(); ++index) {
+                EXPECT_LE(std::abs(actual[row][index] - expected[index]), tolerance)
+                    << "basis " << index;
+            }
+        }
+    }
 }
 
 TYPED_TEST(ParamCircuitTest, InsufficientParameterGiven) {

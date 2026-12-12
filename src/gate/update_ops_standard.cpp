@@ -1,3 +1,5 @@
+#include <scaluq/util/batched_gate_tiles.hpp>
+
 #include "update_ops.hpp"
 #include "update_ops_matrix_2x2.hpp"
 #include "update_ops_matrix_4x4.hpp"
@@ -11,22 +13,23 @@ void rx_gate(std::uint64_t target_mask,
              Float<Prec> pcoef,
              const Kokkos::View<Float<Prec>*, SpaceType<Space>>& params,
              StateVectorBatched<Prec, Space>& states) {
+    const BatchedGateTiles tiles(states.batch_size(),
+                                 states.dim() >> std::popcount(target_mask | control_mask));
     auto team_policy =
-        Kokkos::TeamPolicy<SpaceType<Space>>(SpaceType<Space>(), states.batch_size(), Kokkos::AUTO);
+        Kokkos::TeamPolicy<SpaceType<Space>>(states.batch_size() * tiles.count, Kokkos::AUTO);
     Kokkos::parallel_for(
         "rx_gate",
         team_policy,
         KOKKOS_LAMBDA(const Kokkos::TeamPolicy<SpaceType<Space>>::member_type& team_member) {
-            const std::uint64_t batch_id = team_member.league_rank();
+            const auto tile = tiles.tile_for_rank(team_member.league_rank());
+            const auto batch_id = tile.batch_id;
             const Float<Prec> angle = params(batch_id) * pcoef;
             const Float<Prec> cosval = internal::cos(angle / Float<Prec>{2});
             const Float<Prec> sinval = internal::sin(angle / Float<Prec>{2});
             Matrix2x2<Prec> matrix = {
                 {{{cosval, Complex<Prec>(0, -sinval)}}, {{Complex<Prec>(0, -sinval), cosval}}}};
             Kokkos::parallel_for(
-                Kokkos::TeamThreadRange(team_member,
-                                        states.dim() >> Kokkos::popcount(target_mask | control_mask)),
-                [&](std::uint64_t it) {
+                Kokkos::TeamThreadRange(team_member, tile.begin, tile.end), [&](std::uint64_t it) {
                     std::uint64_t basis_0 =
                         insert_zero_at_mask_positions(it, control_mask | target_mask) |
                         control_value_mask;
@@ -48,21 +51,22 @@ void ry_gate(std::uint64_t target_mask,
              Float<Prec> pcoef,
              const Kokkos::View<Float<Prec>*, SpaceType<Space>>& params,
              StateVectorBatched<Prec, Space>& states) {
+    const BatchedGateTiles tiles(states.batch_size(),
+                                 states.dim() >> std::popcount(target_mask | control_mask));
     auto team_policy =
-        Kokkos::TeamPolicy<SpaceType<Space>>(SpaceType<Space>(), states.batch_size(), Kokkos::AUTO);
+        Kokkos::TeamPolicy<SpaceType<Space>>(states.batch_size() * tiles.count, Kokkos::AUTO);
     Kokkos::parallel_for(
         "ry_gate",
         team_policy,
         KOKKOS_LAMBDA(const Kokkos::TeamPolicy<SpaceType<Space>>::member_type& team_member) {
-            const std::uint64_t batch_id = team_member.league_rank();
+            const auto tile = tiles.tile_for_rank(team_member.league_rank());
+            const auto batch_id = tile.batch_id;
             const Float<Prec> angle = params(batch_id) * pcoef;
             const Float<Prec> cosval = internal::cos(angle / Float<Prec>{2});
             const Float<Prec> sinval = internal::sin(angle / Float<Prec>{2});
             Matrix2x2<Prec> matrix = {{{{cosval, -sinval}}, {{sinval, cosval}}}};
             Kokkos::parallel_for(
-                Kokkos::TeamThreadRange(team_member,
-                                        states.dim() >> Kokkos::popcount(target_mask | control_mask)),
-                [&](std::uint64_t it) {
+                Kokkos::TeamThreadRange(team_member, tile.begin, tile.end), [&](std::uint64_t it) {
                     std::uint64_t basis_0 =
                         insert_zero_at_mask_positions(it, control_mask | target_mask) |
                         control_value_mask;
@@ -84,22 +88,23 @@ void rz_gate(std::uint64_t target_mask,
              Float<Prec> pcoef,
              const Kokkos::View<Float<Prec>*, SpaceType<Space>>& params,
              StateVectorBatched<Prec, Space>& states) {
+    const BatchedGateTiles tiles(states.batch_size(),
+                                 states.dim() >> std::popcount(target_mask | control_mask));
     auto team_policy =
-        Kokkos::TeamPolicy<SpaceType<Space>>(SpaceType<Space>(), states.batch_size(), Kokkos::AUTO);
+        Kokkos::TeamPolicy<SpaceType<Space>>(states.batch_size() * tiles.count, Kokkos::AUTO);
     Kokkos::parallel_for(
         "rz_gate",
         team_policy,
         KOKKOS_LAMBDA(const Kokkos::TeamPolicy<SpaceType<Space>>::member_type& team_member) {
-            const std::uint64_t batch_id = team_member.league_rank();
+            const auto tile = tiles.tile_for_rank(team_member.league_rank());
+            const auto batch_id = tile.batch_id;
             const Float<Prec> angle = params(batch_id) * pcoef;
             const Float<Prec> cosval = internal::cos(angle / Float<Prec>{2});
             const Float<Prec> sinval = internal::sin(angle / Float<Prec>{2});
             DiagonalMatrix2x2<Prec> diag = {Complex<Prec>(cosval, -sinval),
                                             Complex<Prec>(cosval, sinval)};
             Kokkos::parallel_for(
-                Kokkos::TeamThreadRange(team_member,
-                                        states.dim() >> Kokkos::popcount(target_mask | control_mask)),
-                [&](std::uint64_t it) {
+                Kokkos::TeamThreadRange(team_member, tile.begin, tile.end), [&](std::uint64_t it) {
                     std::uint64_t basis_0 =
                         insert_zero_at_mask_positions(it, control_mask | target_mask) |
                         control_value_mask;
@@ -171,9 +176,9 @@ bool apply_single_qubit_pauli_rotation(std::uint64_t control_mask,
 
 template <UpdatableStateVector State>
 void swap_gate_simd_high(std::uint64_t target_mask,
-                    std::uint64_t control_mask,
-                    std::uint64_t control_value_mask,
-                    State& state) {
+                         std::uint64_t control_mask,
+                         std::uint64_t control_value_mask,
+                         State& state) {
     using SimdType = SimdComplex<State::prec>;
     constexpr std::size_t complex_lanes = SimdType::complex_lanes;
     const std::uint64_t lower_target_mask = target_mask & -target_mask;
@@ -199,9 +204,9 @@ void swap_gate_simd_high(std::uint64_t target_mask,
 
 template <UpdatableStateVector State>
 void swap_gate_scalar(std::uint64_t target_mask,
-               std::uint64_t control_mask,
-               std::uint64_t control_value_mask,
-               State& state) {
+                      std::uint64_t control_mask,
+                      std::uint64_t control_value_mask,
+                      State& state) {
     const std::uint64_t lower_target_mask = target_mask & -target_mask;
     const std::uint64_t upper_target_mask = target_mask ^ lower_target_mask;
     using ExecSpace = SpaceType<State::space>;
@@ -219,9 +224,9 @@ void swap_gate_scalar(std::uint64_t target_mask,
 
 template <UpdatableStateVector State>
 void swap_gate(std::uint64_t target_mask,
-                   std::uint64_t control_mask,
-                   std::uint64_t control_value_mask,
-                   State& state) {
+               std::uint64_t control_mask,
+               std::uint64_t control_value_mask,
+               State& state) {
     if constexpr (supports_gate_simd<State>) {
         constexpr std::size_t complex_lanes = SimdComplex<State::prec>::complex_lanes;
         constexpr std::uint64_t inlane_mask = complex_lanes - 1;
