@@ -12,53 +12,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check-changed:
-    name: Check Changed Files
-    if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-24.04
-    outputs:
-      any_changed: ${{ steps.check.outputs.any_changed }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Check relevant files
-        id: check
-        uses: tj-actions/changed-files@v47.0.1
-        with:
-          files: |
-            include/**
-            src/**
-            tests/**
-            python/**
-
   check-format:
     name: Check Format
-    needs: [check-changed]
-    if: ${{ !cancelled() && (needs.check-changed.result == 'skipped' || needs.check-changed.outputs.any_changed == 'true') }}
-    runs-on: "ubuntu-24.04"
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
 
-      - name: Setup cmake
-        uses: lukka/get-cmake@latest
-
-      - name: Install Ninja
-        run: sudo apt install ninja-build
-
-      - name: Configure
-        run: |
-          script/configure
-
       - name: Check format
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          ninja -C build format
-          diff=$(git diff)
-          echo -n "$diff"
-          test "$(echo -n "$diff" | wc -l) -eq 0"
+          base="$BASE_SHA"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            # A branch creation push has no previous commit.
+            base=$(git hash-object -t tree -w --stdin </dev/null)
+          elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+
+          git diff --name-only --diff-filter=ACMRT -z "$base" HEAD -- include/ src/ tests/ python/ |
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                *.c|*.h|*.cpp|*.hpp|*.cu)
+                  if [[ -f "$path" && ! -L "$path" ]]; then
+                    printf '%s\0' "$path"
+                  fi
+                  ;;
+              esac
+            done |
+            xargs -0 -r clang-format --style=file --dry-run --Werror
 
   format-check-passed:
     name: Format Check Passed
-    needs: [check-changed, check-format]
+    needs: [check-format]
     if: always()
     runs-on: ubuntu-24.04
     steps:

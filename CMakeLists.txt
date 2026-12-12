@@ -408,18 +408,22 @@ endif()
 find_program(CLANG_FORMAT "clang-format")
 if(CLANG_FORMAT)
     file(GLOB_RECURSE ALL_CXX_SOURCE_FILES
-        ${CMAKE_CURRENT_SOURCE_DIR}/scaluq/*.[ch]pp
-        ${CMAKE_CURRENT_SOURCE_DIR}/scaluq/*.[ch]
-        ${CMAKE_CURRENT_SOURCE_DIR}/test/*.[ch]pp
-        ${CMAKE_CURRENT_SOURCE_DIR}/test/*.[ch]
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/*.[ch]pp
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/*.[ch]
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/*.cu
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.[ch]pp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.[ch]
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.[ch]pp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.[ch]
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cu
         ${CMAKE_CURRENT_SOURCE_DIR}/python/*.[ch]pp
         ${CMAKE_CURRENT_SOURCE_DIR}/python/*.[ch]
+        ${CMAKE_CURRENT_SOURCE_DIR}/python/*.cu
     )
     add_custom_target(
         format
-        COMMAND clang-format
-		-style=file
-        -i
-        ${ALL_CXX_SOURCE_FILES}
+        COMMAND "${CLANG_FORMAT}" --style=file -i ${ALL_CXX_SOURCE_FILES}
+        VERBATIM
     )
 endif()
