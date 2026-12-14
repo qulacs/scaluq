@@ -38,10 +38,21 @@ void StateVectorBatched<Prec, Space>::set_state_vector(const StateVector<Prec, S
             "source and destination views do not match.");
     }
     const auto input = state._raw;
+    const auto output = _raw;
+    const auto n_qubits = _n_qubits;
+    const auto basis_mask = _dim - 1;
+    const auto* input_data = input.data();
     Kokkos::parallel_for(
         "set_state_vector",
         Kokkos::RangePolicy<ExecutionSpaceType>(0, flat_dim()),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) { at_unsafe(idx) = input(idx & (_dim - 1)); });
+        KOKKOS_LAMBDA(std::uint64_t idx) {
+            const auto b = idx >> n_qubits;
+            const auto i = idx & basis_mask;
+            // A source row in this batch must stay read-only during the broadcast.
+            if (&output(b, 0) != input_data) {
+                output(b, i) = input(i);
+            }
+        });
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -480,23 +491,23 @@ std::vector<StdComplex> StateVectorBatched<Prec, Space>::inner_product(
 
 namespace internal {
 
-template <class InputView, Precision Prec, ExecutionSpace Space>
-static void copy_batched_amplitudes(const InputView& input,
-                                    const StateVectorBatched<Prec, Space>& dest) {
-    const auto output = dest._raw;
-    const auto n_qubits = dest.n_qubits();
-    const auto basis_mask = dest.dim() - 1;
-    using Exec = SpaceType<Space>;
+template <class Exec, class InputView, class OutputView>
+static void copy_batched_views(const InputView& input,
+                               const OutputView& output,
+                               std::uint64_t n_qubits,
+                               std::uint64_t dim,
+                               std::uint64_t flat_dim) {
+    const auto basis_mask = dim - 1;
     const Exec exec;
     Kokkos::parallel_for(
-        "copy_batched_amplitudes",
-        Kokkos::RangePolicy<Exec>(exec, 0, dest.flat_dim()),
+        "copy_batched_views",
+        Kokkos::RangePolicy<Exec>(exec, 0, flat_dim),
         KOKKOS_LAMBDA(std::uint64_t idx) {
             const auto b = idx >> n_qubits;
             const auto i = idx & basis_mask;
             output(b, i) = input(b, i);
         });
-    // Complete the copy before the caller can release or reuse its input.
+    // Like two-argument Kokkos::deep_copy, complete the copy before returning.
     exec.fence();
 }
 
@@ -511,20 +522,24 @@ static StateVectorBatched<Prec, DestSpace> copy_to_space(
     using DestExec = SpaceType<DestSpace>;
     if constexpr (std::is_same_v<typename SourceExec::memory_space,
                                  typename DestExec::memory_space>) {
-        copy_batched_amplitudes(source._raw, dest);
+        if constexpr (!std::is_same_v<SourceExec, DestExec>) SourceExec{}.fence();
+        copy_batched_views<DestExec>(
+            source._raw, dest._raw, source.n_qubits(), source.dim(), source.flat_dim());
     } else {
         using Value = Complex<Prec>;
         Kokkos::View<Value**, Kokkos::LayoutRight, SourceExec> source_contiguous(
             Kokkos::ViewAllocateWithoutInitializing("source_contiguous"),
             source.batch_size(),
             source.dim());
-        Kokkos::deep_copy(source_contiguous, source._raw);
+        copy_batched_views<SourceExec>(
+            source._raw, source_contiguous, source.n_qubits(), source.dim(), source.flat_dim());
         Kokkos::View<Value**, Kokkos::LayoutRight, DestExec> dest_contiguous(
             Kokkos::ViewAllocateWithoutInitializing("destination_contiguous"),
             source.batch_size(),
             source.dim());
         Kokkos::deep_copy(dest_contiguous, source_contiguous);
-        copy_batched_amplitudes(dest_contiguous, dest);
+        copy_batched_views<DestExec>(
+            dest_contiguous, dest._raw, source.n_qubits(), source.dim(), source.flat_dim());
     }
     return dest;
 }
@@ -549,11 +564,13 @@ void StateVectorBatched<Prec, Space>::load(const std::vector<std::vector<StdComp
 
     if (_batch_size == 0) return;
     if constexpr (std::is_same_v<typename ExecutionSpaceType::memory_space, Kokkos::HostSpace>) {
+        const ExecutionSpaceType exec;
         Kokkos::parallel_for("load_batched_host",
-                             Kokkos::RangePolicy<ExecutionSpaceType>(0, flat_dim()),
+                             Kokkos::RangePolicy<ExecutionSpaceType>(exec, 0, flat_dim()),
                              [&](std::uint64_t idx) {
                                  at_unsafe(idx) = states[idx >> _n_qubits][idx & (_dim - 1)];
                              });
+        exec.fence();
     } else {
         Kokkos::View<ComplexType**, Kokkos::LayoutRight, Kokkos::HostSpace> host_contiguous(
             Kokkos::ViewAllocateWithoutInitializing("host_contiguous"), _batch_size, _dim);
@@ -565,7 +582,8 @@ void StateVectorBatched<Prec, Space>::load(const std::vector<std::vector<StdComp
         Kokkos::View<ComplexType**, Kokkos::LayoutRight, ExecutionSpaceType> device_contiguous(
             Kokkos::ViewAllocateWithoutInitializing("device_contiguous"), _batch_size, _dim);
         Kokkos::deep_copy(device_contiguous, host_contiguous);
-        internal::copy_batched_amplitudes(device_contiguous, *this);
+        internal::copy_batched_views<ExecutionSpaceType>(
+            device_contiguous, _raw, _n_qubits, _dim, flat_dim());
     }
 }
 

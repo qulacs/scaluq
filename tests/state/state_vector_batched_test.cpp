@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <scaluq/state/state_vector_batched.hpp>
+#include <utility>
 
 #include "../test_environment.hpp"
 #include "../util/util.hpp"
@@ -41,29 +42,30 @@ TYPED_TEST(StateVectorBatchedTest, LoadAndAmplitudes) {
 TYPED_TEST(StateVectorBatchedTest, SpaceConversionCreatesIndependentCopy) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
-    const std::uint64_t batch_size = 2, n_qubits = 1;
-    auto states =
-        StateVectorBatched<Prec, Space>::Haar_random_state(batch_size, n_qubits, false, 0);
-    const auto original = states.get_amplitudes();
+    for (auto [batch_size, n_qubits] : {std::pair{4ULL, 3ULL}, std::pair{2ULL, 1ULL}}) {
+        SCOPED_TRACE(batch_size);
+        auto states =
+            StateVectorBatched<Prec, Space>::Haar_random_state(batch_size, n_qubits, false, 0);
+        const auto original = states.get_amplitudes();
 
-    auto states_default = states.copy_to_default_space();
-    auto states_host = states.copy_to_host_space();
-    auto default_amp = states_default.get_amplitudes();
-    auto host_amp = states_host.get_amplitudes();
+        auto states_default = states.copy_to_default_space();
+        auto states_host = states.copy_to_host_space();
+        const auto default_amp = states_default.get_amplitudes();
+        const auto host_amp = states_host.get_amplitudes();
 
-    for (std::uint64_t b = 0; b < batch_size; ++b) {
-        for (std::uint64_t i = 0; i < states.dim(); ++i) {
-            ASSERT_NEAR(default_amp[b][i].real(), original[b][i].real(), eps<Prec>);
-            ASSERT_NEAR(default_amp[b][i].imag(), original[b][i].imag(), eps<Prec>);
-            ASSERT_NEAR(host_amp[b][i].real(), original[b][i].real(), eps<Prec>);
-            ASSERT_NEAR(host_amp[b][i].imag(), original[b][i].imag(), eps<Prec>);
+        for (std::uint64_t b = 0; b < batch_size; ++b) {
+            for (std::uint64_t i = 0; i < states.dim(); ++i) {
+                ASSERT_NEAR(default_amp[b][i].real(), original[b][i].real(), eps<Prec>);
+                ASSERT_NEAR(default_amp[b][i].imag(), original[b][i].imag(), eps<Prec>);
+                ASSERT_NEAR(host_amp[b][i].real(), original[b][i].real(), eps<Prec>);
+                ASSERT_NEAR(host_amp[b][i].imag(), original[b][i].imag(), eps<Prec>);
+            }
         }
-    }
 
-    states_default.view_state_vector_at(0).set_amplitude_at(0, StdComplex(0.25, -0.5));
-    auto unchanged = states.get_state_vector_at(0).get_amplitude_at(0);
-    ASSERT_NEAR(unchanged.real(), original[0][0].real(), eps<Prec>);
-    ASSERT_NEAR(unchanged.imag(), original[0][0].imag(), eps<Prec>);
+        states_default.view_state_vector_at(0).set_amplitude_at(0, StdComplex(0.25, -0.5));
+        states_host.view_state_vector_at(0).set_amplitude_at(0, StdComplex(0.25, -0.5));
+        EXPECT_EQ(states.get_amplitudes(), original);
+    }
 }
 
 TYPED_TEST(StateVectorBatchedTest, BroadcastIntoPaddedRows) {
@@ -77,6 +79,18 @@ TYPED_TEST(StateVectorBatchedTest, BroadcastIntoPaddedRows) {
     EXPECT_EQ(states.get_amplitudes(), (std::vector<std::vector<StdComplex>>(2, {0., 1.})));
     source.load(amplitudes);
     states.set_state_vector(source);
+    EXPECT_EQ(states.get_amplitudes(), std::vector<std::vector<StdComplex>>(2, amplitudes));
+}
+
+TYPED_TEST(StateVectorBatchedTest, BroadcastFromOwnRow) {
+    constexpr auto Prec = TestFixture::Prec;
+    constexpr auto Space = TestFixture::Space;
+    StateVectorBatched<Prec, Space> states(2, 1);
+    const std::vector<StdComplex> amplitudes{{0.5, 0.25}, {-0.25, 0.5}};
+    states.load({amplitudes, {0., 1.}});
+
+    states.set_state_vector(states.view_state_vector_at(0));
+
     EXPECT_EQ(states.get_amplitudes(), std::vector<std::vector<StdComplex>>(2, amplitudes));
 }
 
