@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <scaluq/state/density_matrix.hpp>
+#include <stdexcept>
 
 #include "../test_environment.hpp"
 #include "../util/util.hpp"
@@ -10,6 +11,19 @@ using namespace scaluq;
 template <typename T>
 class DensityMatrixTest : public FixtureBase<T> {};
 TYPED_TEST_SUITE(DensityMatrixTest, TestTypes, NameGenerator);
+
+TYPED_TEST(DensityMatrixTest, RawViewShape) {
+    using Matrix = DensityMatrix<TestFixture::Prec, TestFixture::Space>;
+    using RawView = typename Matrix::RawView;
+    EXPECT_THROW(Matrix(RawView("non_power_of_two", 3, 3), false), std::invalid_argument);
+    EXPECT_THROW(Matrix(RawView("rectangular", 2, 4), false), std::invalid_argument);
+    EXPECT_THROW(Matrix(RawView("zero_rows", 0, 2), false), std::invalid_argument);
+
+    const Matrix empty(RawView("empty", 0, 0), true);
+    EXPECT_EQ(empty.n_qubits(), 0);
+    EXPECT_EQ(empty.dim(), 0);
+    EXPECT_TRUE(empty.is_hermitian());
+}
 
 TYPED_TEST(DensityMatrixTest, LoadComplexMatrixAndJson) {
     using Matrix = DensityMatrix<TestFixture::Prec, TestFixture::Space>;

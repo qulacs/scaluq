@@ -1,6 +1,8 @@
+#include <bit>
 #include <scaluq/prec_space.hpp>
 #include <scaluq/state/density_matrix.hpp>
 #include <scaluq/util/math.hpp>
+#include <stdexcept>
 #include <type_traits>
 
 #include "sampling.hpp"
@@ -23,10 +25,13 @@ DensityMatrix<Prec, Space>::DensityMatrix(std::uint64_t n_qubits)
 
 template <Precision Prec, ExecutionSpace Space>
 DensityMatrix<Prec, Space>::DensityMatrix(RawView view, bool is_hermitian)
-    : _n_qubits(std::bit_width(view.extent(0)) - 1),
-      _dim(view.extent(0)),
-      _is_hermitian(is_hermitian),
-      _raw(view) {}
+    : _dim(view.extent(0)), _is_hermitian(is_hermitian), _raw(view) {
+    if (_dim != view.extent(1) || (_dim != 0 && !std::has_single_bit(_dim))) {
+        throw std::invalid_argument(
+            "DensityMatrix: RawView must be empty or square with a power-of-two dimension.");
+    }
+    _n_qubits = _dim == 0 ? 0 : std::bit_width(_dim) - 1;
+}
 
 template <Precision Prec, ExecutionSpace Space>
 DensityMatrix<Prec, Space>::DensityMatrix(const StateVector<Prec, Space>& other)
@@ -253,7 +258,7 @@ StdComplex DensityMatrix<Prec, Space>::get_trace() const {
     Kokkos::parallel_reduce(
         "get_trace",
         Kokkos::RangePolicy<internal::SpaceType<Space>>(0, this->_dim),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Kokkos::complex<double> & tmp) {
+        KOKKOS_CLASS_LAMBDA(std::uint64_t i, Kokkos::complex<double>& tmp) {
             tmp += internal::to_complex_double(_raw(i, i));
         },
         trace);
