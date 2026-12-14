@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <scaluq/state/state_vector_batched.hpp>
+#include <utility>
 
 #include "../test_environment.hpp"
 #include "../util/util.hpp"
@@ -241,6 +243,43 @@ TYPED_TEST(StateVectorBatchedTest, Sampling) {
     ASSERT_EQ(cnt[1][2], 0);
     ASSERT_EQ(cnt[1][3], 0);
     ASSERT_EQ(cnt[1][4], 0);
+}
+
+TYPED_TEST(StateVectorBatchedTest, SamplingAcrossBlocks) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    constexpr std::uint64_t batch_size = 2, seed = 42;
+    StateVectorBatched<Prec, Space> states(batch_size, 12);
+    std::vector amplitudes(batch_size, std::vector<StdComplex>(states.dim()));
+    amplitudes[0][1023] = 0.5;
+    amplitudes[0][1024] = 1.;
+    amplitudes[1][0] = 0.5;
+    amplitudes[1][3071] = 0.25;
+    amplitudes[1][4095] = 0.25;
+    states.load(amplitudes);
+    const std::vector<std::vector<std::pair<std::uint64_t, double>>> expected{
+        {{1023, 1. / 5.}, {1024, 4. / 5.}}, {{0, 2. / 3.}, {3071, 1. / 6.}, {4095, 1. / 6.}}};
+
+    // Four 1024-amplitude blocks per row with bin widths of 16 and 2, respectively.
+    for (const auto nshot : {256, 2048}) {
+        SCOPED_TRACE(nshot);
+        const auto samples = states.sampling(nshot, seed);
+        ASSERT_EQ(samples.size(), batch_size);
+        for (std::uint64_t row = 0; row < batch_size; ++row) {
+            SCOPED_TRACE(row);
+            ASSERT_EQ(samples[row].size(), nshot);
+            std::vector<std::uint64_t> counts(states.dim());
+            for (const auto basis : samples[row]) {
+                ASSERT_LT(basis, states.dim());
+                ASSERT_NE(amplitudes[row][basis].real(), 0.) << basis;
+                ++counts[basis];
+            }
+            for (const auto& [basis, p] : expected[row]) {
+                const double sigma = std::sqrt(nshot * p * (1. - p));
+                EXPECT_NEAR(counts[basis], nshot * p, 6. * sigma) << basis;
+            }
+        }
+    }
 }
 
 TYPED_TEST(StateVectorBatchedTest, WeightedBatchAlgebra) {

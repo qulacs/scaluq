@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cmath>
 #include <scaluq/state/state_vector.hpp>
 
 #include "../test_environment.hpp"
@@ -310,6 +312,68 @@ TYPED_TEST(StateVectorTest, SamplingComputationalBasis) {
     auto res = state.sampling(nshot);
     for (std::uint64_t i = 0; i < nshot; ++i) {
         ASSERT_EQ(res[i], 100);
+    }
+}
+
+TYPED_TEST(StateVectorTest, SamplingAcrossBlocks) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    constexpr std::uint64_t seed = 42;
+    constexpr std::array<std::uint64_t, 5> support{0, 1023, 1024, 3071, 4095};
+    constexpr std::array amplitudes{0.75, 0.5, 0.25, 0.25, 0.25};
+    StateVector<Prec, Space> state(12);
+    std::vector<StdComplex> values(state.dim());
+    for (std::size_t i = 0; i < support.size(); ++i) values[support[i]] = amplitudes[i];
+    state.load(values);
+
+    // Four 1024-amplitude blocks with bin widths of 16 and 1, respectively.
+    for (const auto nshot : {256, 4096}) {
+        SCOPED_TRACE(nshot);
+        const auto samples = state.sampling(nshot, seed);
+        ASSERT_EQ(samples.size(), nshot);
+        std::vector<std::uint64_t> counts(state.dim());
+        for (const auto basis : samples) {
+            ASSERT_LT(basis, state.dim());
+            ASSERT_NE(values[basis].real(), 0.) << basis;
+            ++counts[basis];
+        }
+        for (std::size_t i = 0; i < support.size(); ++i) {
+            const double p = amplitudes[i] * amplitudes[i];
+            const double sigma = std::sqrt(nshot * p * (1. - p));
+            EXPECT_NEAR(counts[support[i]], nshot * p, 6. * sigma) << support[i];
+        }
+    }
+
+    for (const auto basis : {1024, 4095}) {
+        state.set_computational_basis(basis);
+        for (const auto nshot : {1, 4096}) {
+            EXPECT_EQ(state.sampling(nshot, seed), (std::vector<std::uint64_t>(nshot, basis)));
+        }
+    }
+}
+
+TYPED_TEST(StateVectorTest, SamplingSkipsSparseEmptyBins) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    if constexpr (Prec == Precision::F64) {
+        constexpr std::uint64_t seed = 0xe38360bf3c24c5c9ULL;
+        StateVector<Prec, Space> state(8);
+        std::vector<StdComplex> amplitudes(state.dim());
+        amplitudes[0] = 1.;
+        amplitudes[64] = 1.;
+        for (std::uint64_t i = 16; i < 32; ++i) amplitudes[i] = std::ldexp(1., -27);
+        state.load(amplitudes);
+
+        for (const auto nshot : {1, 16}) {
+            SCOPED_TRACE(nshot);
+            const auto samples = state.sampling(nshot, seed);
+            ASSERT_EQ(samples.size(), nshot);
+            for (const auto basis : samples) {
+                EXPECT_TRUE(basis == 0 || (16 <= basis && basis < 32) || basis == 64) << basis;
+            }
+            EXPECT_GE(samples.front(), 16);
+            EXPECT_LT(samples.front(), 32);
+        }
     }
 }
 
