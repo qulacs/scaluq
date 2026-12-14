@@ -37,6 +37,7 @@ struct Serial {
     using scratch_memory_space = ScratchMemorySpace;
     Serial() = default;
     static int concurrency() { return 1; }
+    void fence() const {}
 };
 struct OpenMP {
     using memory_space = HostSpace;
@@ -44,6 +45,7 @@ struct OpenMP {
     using scratch_memory_space = ScratchMemorySpace;
     OpenMP() = default;
     static int concurrency() { return 1; }
+    void fence() const {}
 };
 struct HostSpace {};
 struct SharedSpace {};
@@ -250,7 +252,10 @@ public:
 struct PerTeam;
 struct ParallelForTag {};
 
-template <class ExecSpace = DefaultExecutionSpace>
+template <class T>
+struct IndexType {};
+
+template <class ExecSpace = DefaultExecutionSpace, class... Properties>
 struct RangePolicy {
     RangePolicy(std::size_t, std::size_t) {}
     RangePolicy(const ExecSpace&, std::size_t, std::size_t) {}

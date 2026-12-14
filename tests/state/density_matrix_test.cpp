@@ -11,6 +11,112 @@ template <typename T>
 class DensityMatrixTest : public FixtureBase<T> {};
 TYPED_TEST_SUITE(DensityMatrixTest, TestTypes, NameGenerator);
 
+TYPED_TEST(DensityMatrixTest, LoadComplexMatrixAndJson) {
+    using Matrix = DensityMatrix<TestFixture::Prec, TestFixture::Space>;
+    constexpr int dim = 8;
+    ComplexMatrix input(dim, dim);
+    for (int r = 0; r < dim; ++r) {
+        for (int c = 0; c < dim; ++c) {
+            input(r, c) = StdComplex(dim * r + c + 1, 2 * r - c);
+        }
+    }
+
+    Matrix state(3);
+    for (bool is_hermitian : {false, true}) {
+        state.load(input, is_hermitian);
+        EXPECT_EQ(state.get_matrix(), input);
+        EXPECT_EQ(state.is_hermitian(), is_hermitian);
+
+        const auto restored = Json::parse(Json(state).dump()).template get<Matrix>();
+        EXPECT_EQ(restored.n_qubits(), 3);
+        EXPECT_EQ(restored.is_hermitian(), is_hermitian);
+        EXPECT_EQ(restored.get_matrix(), input);
+    }
+    EXPECT_THROW(state.load(ComplexMatrix(dim, dim - 1)), std::runtime_error);
+    EXPECT_THROW(state.load(ComplexMatrix(dim - 1, dim)), std::runtime_error);
+
+    auto uninitialized = Matrix::uninitialized_state(3);
+    uninitialized.load(input);
+    EXPECT_EQ(uninitialized.get_matrix(), input);
+    EXPECT_FALSE(uninitialized.is_hermitian());
+}
+
+TYPED_TEST(DensityMatrixTest, LoadEmptyMatrix) {
+    DensityMatrix<TestFixture::Prec, TestFixture::Space> state;
+    const ComplexMatrix input(0, 0);
+    state.load(input);
+    EXPECT_EQ(state.dim(), 0);
+    EXPECT_EQ(state.get_matrix(), input);
+}
+
+TYPED_TEST(DensityMatrixTest, ZeroQubitState) {
+    constexpr Precision Prec = TestFixture::Prec;
+    using Matrix = DensityMatrix<Prec, TestFixture::Space>;
+    Matrix state(0);
+    ASSERT_EQ(state.n_qubits(), 0);
+    ASSERT_EQ(state.dim(), 1);
+    EXPECT_TRUE(state.is_hermitian());
+    EXPECT_EQ(state.get_coherence_at(0, 0), StdComplex(1, 0));
+
+    const ComplexMatrix input = ComplexMatrix::Constant(1, 1, StdComplex(8, 0));
+    state.load(input, true);
+    EXPECT_EQ(state.get_matrix(), input);
+    state.multiply_coef(0.5);
+    EXPECT_EQ(state.get_coherence_at(0, 0), StdComplex(4, 0));
+    state.add_density_matrix_with_coef(0.5, state);
+    EXPECT_EQ(state.get_coherence_at(0, 0), StdComplex(6, 0));
+    state.normalize();
+    EXPECT_EQ(state.get_coherence_at(0, 0), StdComplex(1, 0));
+    EXPECT_DOUBLE_EQ(state.get_purity(), 1.);
+
+    state.multiply_coef(2.);
+    state.set_computational_basis(0);
+    EXPECT_EQ(state.get_coherence_at(0, 0), StdComplex(1, 0));
+
+    const auto random_state = Matrix::Haar_random_state(0, 0);
+    constexpr double tolerance =
+        Prec == Precision::BF16 ? 0.02 : (Prec == Precision::F16 ? 0.004 : eps<Prec>);
+    EXPECT_TRUE(random_state.is_hermitian());
+    EXPECT_NEAR(random_state.get_trace().real(), 1., tolerance);
+    EXPECT_NEAR(random_state.get_purity(), 1., 2 * tolerance);
+}
+
+TYPED_TEST(DensityMatrixTest, StateVectorOuterProductAndSelfAlias) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    constexpr int dim = 8;
+    std::vector<StdComplex> amplitudes(dim);
+    for (int i = 0; i < dim; ++i) {
+        amplitudes[i] = StdComplex((i + 1) / 16., (dim - 1 - i) / 16.);
+    }
+    StateVector<Prec, Space> vector(3);
+    vector.load(amplitudes);
+    DensityMatrix state(vector);
+    EXPECT_TRUE(state.is_hermitian());
+
+    const auto outer = state.get_matrix();
+    for (int r = 0; r < dim; ++r) {
+        for (int c = 0; c < dim; ++c) {
+            // These binary fractions and their products are exact in every supported precision.
+            const auto expected = amplitudes[r] * std::conj(amplitudes[c]);
+            EXPECT_NEAR(outer(r, c).real(), expected.real(), eps<Precision::F64>);
+            EXPECT_NEAR(outer(r, c).imag(), expected.imag(), eps<Precision::F64>);
+        }
+    }
+
+    state.add_density_matrix_with_coef(0.5, state);
+    const ComplexMatrix scaled = 1.5 * outer;
+    EXPECT_EQ(state.get_matrix(), scaled);
+    state.load(state);
+    EXPECT_TRUE(state.is_hermitian());
+    EXPECT_EQ(state.get_matrix(), scaled);
+
+    state.set_computational_basis(5);
+    ComplexMatrix basis = ComplexMatrix::Zero(dim, dim);
+    basis(5, 5) = 1.;
+    EXPECT_EQ(state.get_matrix(), basis);
+}
+
 TYPED_TEST(DensityMatrixTest, HaarRandomStateTracePurity) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
