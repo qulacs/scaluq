@@ -16,6 +16,23 @@ KOKKOS_INLINE_FUNCTION std::uint64_t mix_sampling_bits(std::uint64_t bits) {
     return bits ^ (bits >> 31);
 }
 
+template <typename Table>
+KOKKOS_INLINE_FUNCTION std::uint64_t sampling_interval(const Table& tables,
+                                                       std::uint64_t batch,
+                                                       std::uint64_t begin,
+                                                       std::uint64_t end,
+                                                       double target) {
+    // The initial lower bound may be implicit. Only read entries inside the interval.
+    while (end - begin > 1) {
+        const auto mid = begin + (end - begin) / 2;
+        if (tables(batch, mid) > target)
+            end = mid;
+        else
+            begin = mid;
+    }
+    return begin;
+}
+
 // Accumulate and sample in double so low-precision rounding cannot produce an
 // out-of-range sample. A positive finite total also permits unnormalized states.
 template <ExecutionSpace Space, typename Probability>
@@ -112,44 +129,41 @@ std::vector<std::vector<std::uint64_t>> sample_probabilities(
         KOKKOS_LAMBDA(std::uint64_t idx) {
             const auto batch = idx / count;
             const auto random = mix_sampling_bits(key + rng_stride * (idx + 1));
-            const double r = static_cast<double>(random >> 11) * 0x1p-53 * tables(batch, limit_index);
+            double r = static_cast<double>(random >> 11) * 0x1p-53 * tables(batch, limit_index);
 
-            std::uint64_t first_block = 0, last_block = block_count;
-            while (last_block - first_block > 1) {
-                const auto mid = (first_block + last_block) / 2;
-                if (tables(batch, offsets_begin + mid) > r)
-                    last_block = mid;
-                else
-                    first_block = mid;
+            while (true) {
+                const auto offset_index =
+                    sampling_interval(tables, batch, offsets_begin, limit_index, r);
+                const double block_target = r - tables(batch, offset_index);
+                const auto block_begin = (offset_index - offsets_begin) * bins_per_block;
+                const auto block_end = Kokkos::min(block_begin + bins_per_block, bin_count);
+                const auto bin =
+                    sampling_interval(tables, batch, block_begin, block_end, block_target);
+                const auto first_basis = bin * amplitudes_per_bin;
+                const auto last_basis = Kokkos::min(first_basis + amplitudes_per_bin, dim) - 1;
+                const double bin_base = bin == block_begin ? 0. : tables(batch, bin);
+                const double local_target = block_target - bin_base;
+                double local_prefix = 0.;
+                auto basis = first_basis;
+                for (; basis < last_basis; ++basis) {
+                    local_prefix += probability(batch, basis);
+                    // As in the bin search, equality advances past the prefix, including zeros.
+                    if (local_prefix > local_target) break;
+                }
+                // Roundoff between bin prefixes and the local scan can leave a zero-weight tail.
+                if (basis == last_basis) {
+                    while (basis > first_basis && probability(batch, basis) == 0.) --basis;
+                    if (basis == first_basis && r > 0. && probability(batch, basis) == 0.) {
+                        // Scan passes can round differently and make an empty bin or block appear
+                        // to carry mass. At zero, the first positive mass always advances the
+                        // prefix, so this retry selects the first supported basis.
+                        r = 0.;
+                        continue;
+                    }
+                }
+                samples(idx) = basis;
+                break;
             }
-
-            const double offset = tables(batch, offsets_begin + first_block);
-            const auto block_begin = first_block * bins_per_block;
-            auto lo = block_begin;
-            auto hi = Kokkos::min(lo + bins_per_block, bin_count);
-            while (hi - lo > 1) {
-                const auto mid = (lo + hi) / 2;
-                if (offset + tables(batch, mid) > r)
-                    hi = mid;
-                else
-                    lo = mid;
-            }
-            const auto first_basis = lo * amplitudes_per_bin;
-            const auto last_basis = Kokkos::min(first_basis + amplitudes_per_bin, dim) - 1;
-            const double bin_base = lo == block_begin ? offset : offset + tables(batch, lo);
-            const double local_target = r - bin_base;
-            double local_prefix = 0.;
-            auto basis = first_basis;
-            for (; basis < last_basis; ++basis) {
-                local_prefix += probability(batch, basis);
-                // As in the bin search, equality advances past the prefix, including zeros.
-                if (local_prefix > local_target) break;
-            }
-            // Roundoff between bin prefixes and the local scan can leave a zero-weight tail.
-            if (basis == last_basis) {
-                while (basis > first_basis && probability(batch, basis) == 0.) --basis;
-            }
-            samples(idx) = basis;
         });
     const auto host_samples = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, samples);
     for (std::uint64_t b = 0; b < batch_size; ++b) {
