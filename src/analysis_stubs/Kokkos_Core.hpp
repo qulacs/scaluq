@@ -37,6 +37,7 @@ struct Serial {
     using scratch_memory_space = ScratchMemorySpace;
     Serial() = default;
     static int concurrency() { return 1; }
+    void fence() const {}
 };
 struct OpenMP {
     using memory_space = HostSpace;
@@ -44,6 +45,7 @@ struct OpenMP {
     using scratch_memory_space = ScratchMemorySpace;
     OpenMP() = default;
     static int concurrency() { return 1; }
+    void fence() const {}
 };
 struct HostSpace {};
 struct SharedSpace {};
