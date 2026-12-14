@@ -131,7 +131,7 @@ std::vector<std::vector<std::uint64_t>> sample_probabilities(
             const auto random = mix_sampling_bits(key + rng_stride * (idx + 1));
             double r = static_cast<double>(random >> 11) * 0x1p-53 * tables(batch, limit_index);
 
-            while (true) {
+            for (int attempt = 0; attempt < 2; ++attempt) {
                 const auto offset_index =
                     sampling_interval(tables, batch, offsets_begin, limit_index, r);
                 const double block_target = r - tables(batch, offset_index);
