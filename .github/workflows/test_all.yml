@@ -225,7 +225,8 @@ jobs:
             else
               NPROC=$(nproc)
             fi
-            OMP_PROC_BIND=false ctest --test-dir build/ -j "${NPROC}" --output-on-failure
+            # Parallel test processes share the CPUs, so idle OpenMP threads must sleep instead of spinning.
+            OMP_PROC_BIND=false OMP_WAIT_POLICY=PASSIVE ctest --test-dir build/ -j "${NPROC}" --output-on-failure
           fi
 
   cpp-tests-passed:
