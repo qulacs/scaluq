@@ -259,10 +259,7 @@ public:
 struct PerTeam;
 struct ParallelForTag {};
 
-template <class T>
-struct IndexType {};
-
-template <class ExecSpace = DefaultExecutionSpace, class... Properties>
+template <class ExecSpace = DefaultExecutionSpace>
 struct RangePolicy {
     RangePolicy(std::size_t, std::size_t) {}
     RangePolicy(const ExecSpace&, std::size_t, std::size_t) {}

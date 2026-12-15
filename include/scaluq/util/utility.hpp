@@ -208,9 +208,8 @@ void convert_vector_to_view(const std::vector<Source>& source,
         const auto host_view = Kokkos::create_mirror_view(
             Kokkos::WithoutInitializing, Kokkos::HostSpace{}, destination);
         Kokkos::parallel_for("convert_host_vector",
-                             Kokkos::RangePolicy<HostExec, Kokkos::IndexType<std::int64_t>>(
-                                 exec, 0, static_cast<std::int64_t>(count)),
-                             [host_view, values = source.data()](std::int64_t i) {
+                             Kokkos::RangePolicy<HostExec>(exec, 0, count),
+                             [host_view, values = source.data()](std::size_t i) {
                                  host_view(i) = static_cast<Value>(values[i]);
                              });
         exec.fence();  // The caller may release source after returning.
