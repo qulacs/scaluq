@@ -8,7 +8,8 @@ set -m
 # NPROC defaults to the available CPU count. SHARD_TIMEOUT defaults to 1500s.
 # The emulator uses CMake list syntax.
 test_binary=${1:-./build/tests/scaluq_test}
-shard_count=${NPROC:-$(nproc)}
+# GNU nproc honors OMP_NUM_THREADS, which here means threads per shard.
+shard_count=${NPROC:-$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)}
 shard_timeout=${SHARD_TIMEOUT:-1500s}
 if [[ ! "$shard_count" =~ ^[1-9][0-9]*$ ]]; then
     echo "NPROC must be a positive integer: $shard_count" >&2
@@ -73,13 +74,28 @@ done
 cleanup_dump_logs=0
 
 if ((result == 0)); then
-    total=$(awk '/^\[==========\] [0-9]+ tests? from .* ran\./ { total += $2 }
-                 END { print total + 0 }' "$log_dir"/*.log)
+    total=0
+    printf '\n%5s %6s %9s\n' Shard Tests Time
+    for index in "${!pids[@]}"; do
+        read -r tests ms < <(sed -nE \
+            's/^\[==========\] ([0-9]+) tests? from .* ran\. \(([0-9]+) ms total\)$/\1 \2/p' \
+            "$log_dir/$index.log") || { tests=0; ms=0; }
+        printf '%5d %6d %7d.%d s\n' "$index" "$tests" "$((ms / 1000))" "$((ms % 1000 / 100))"
+        total=$((total + tests))
+    done
     if ((total == 0)); then
         printf 'No GoogleTest cases ran across %s shards\n' "$shard_count" >&2
-        result=1
-    else
-        printf 'All shards passed (%d tests run)\n' "$total"
+        exit 1
     fi
+
+    # "<ms> <suite>/<type>.<test>" for every passed test.
+    sed -nE 's/^\[       OK \] (.*) \(([0-9]+) ms\)$/\2 \1/p' "$log_dir"/*.log | sort -rn >"$log_dir/times"
+    printf '\nSuites by total test time:\n'
+    awk '{ split($2, name, "[/.]"); ms[name[1]] += $1; tests[name[1]]++ }
+         END { for (suite in ms) printf "%9.1f s %5d  %s\n", ms[suite] / 1000, tests[suite], suite }' \
+        "$log_dir/times" | sort -rn
+    printf '\nSlowest tests:\n'
+    awk 'NR <= 10 { printf "%9.1f s  %s\n", $1 / 1000, $2 }' "$log_dir/times"
+    printf '\nAll shards passed (%d tests run in %d s)\n' "$total" "$SECONDS"
 fi
 exit "$result"
