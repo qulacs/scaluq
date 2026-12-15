@@ -117,6 +117,7 @@ jobs:
             tests/CMakeLists.txt
             tests/cmake/**
             script/install_sde
+            script/run_sharded_gtest
             .github/workflows/test_changed.yml
             .github/workflows/test_all.yml
 
@@ -267,12 +268,17 @@ jobs:
       - name: Test
         if: ${{ matrix.device == 'cpu' && env.SCALUQ_TEST_SOURCES != '' }}  # currently GPU runner is not supported
         run: |
-          if [ "$(uname)" == 'Darwin' ]; then
-            NPROC=$(sysctl -n hw.physicalcpu)
+          if [ "$SCALUQ_CPU_ARCH" = 'SKX' ]; then
+            OMP_PROC_BIND=false OMP_NUM_THREADS=1 ctest --test-dir build/ -R '^ScaluqCPUConfig$' --no-tests=error --output-on-failure
+            ./script/run_sharded_gtest
           else
-            NPROC=$(nproc)
+            if [ "$(uname)" == 'Darwin' ]; then
+              NPROC=$(sysctl -n hw.physicalcpu)
+            else
+              NPROC=$(nproc)
+            fi
+            OMP_PROC_BIND=false ctest --test-dir build/ -j "${NPROC}" --output-on-failure
           fi
-          OMP_PROC_BIND=false ctest --test-dir build/ -j "${NPROC}" --output-on-failure
 
   cpp-tests-passed:
     name: C++ Tests Passed
