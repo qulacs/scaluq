@@ -10,6 +10,7 @@ on:
 jobs:
   test:
     name: C++ Build and Test
+    if: github.event_name != 'push'
     strategy:
       matrix:
         include:
@@ -223,7 +224,7 @@ jobs:
   cpp-tests-passed:
     name: C++ Tests Passed
     needs: [test]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
       - name: All checks passed
@@ -231,3 +232,12 @@ jobs:
           if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             exit 1
           fi
+
+  cpp-tests-passed-verify-main:
+    name: C++ Tests Passed Verify main
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All checks passed
+        run: |
+          echo "For badge updates only. Actual checks are done via merge queue."
