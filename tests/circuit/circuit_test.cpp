@@ -574,6 +574,60 @@ TYPED_TEST(CircuitTest, SimulateNoiseBatchedMatchesIndependentInputs) {
     EXPECT_EQ(inputs.get_amplitudes(), original);
 }
 
+TYPED_TEST(CircuitTest, SimulateNoiseBatchedGathersPaddedRows) {
+    constexpr auto Prec = TestFixture::Prec;
+    constexpr auto Space = TestFixture::Space;
+    constexpr std::uint64_t shots = 64;
+    constexpr std::uint64_t seed = 17;
+
+    Circuit<Prec> circuit;
+    circuit.add_gate(gate::Probabilistic<Prec>(
+        {0.5, 0.5}, {gate::I<Prec>(), gate::GlobalPhase<Prec>(std::numbers::pi / 2)}));
+    circuit.add_gate(gate::Probabilistic<Prec>({1.}, {gate::I<Prec>()}));
+
+    const StdComplex imaginary(0., 1.);
+    const std::array<std::vector<std::vector<StdComplex>>, 2> initial_amplitudes{
+        {{{1.}, {imaginary}}, {{0.5 + 0.5 * imaginary, 0.5 - 0.5 * imaginary}, {0., imaginary}}}};
+    for (std::uint64_t n_qubits = 0; n_qubits < initial_amplitudes.size(); ++n_qubits) {
+        SCOPED_TRACE(n_qubits);
+        const auto& original = initial_amplitudes[n_qubits];
+        StateVectorBatched<Prec, Space> inputs(original.size(), n_qubits);
+        inputs.load(original);
+        ASSERT_GT(inputs._raw.stride(0), inputs.dim());
+
+        const auto result = circuit.simulate_noise(inputs, shots, {}, seed);
+        ASSERT_EQ(result.input_indices, (std::vector<std::uint64_t>{0, 1, 0, 1}));
+        ASSERT_EQ(result.states.batch_size(), 4);
+        ASSERT_EQ(result.counts.size(), 4);
+        constexpr double phase_tol = Prec == Precision::F64   ? 1e-12
+                                     : Prec == Precision::F32 ? 1e-5
+                                     : Prec == Precision::F16 ? 2e-3
+                                                              : 1e-2;
+        const auto amplitudes = result.states.get_amplitudes();
+        for (std::size_t branch = 0; branch < amplitudes.size(); ++branch) {
+            const auto& parent = original[result.input_indices[branch]];
+            ASSERT_EQ(amplitudes[branch].size(), parent.size());
+            for (std::size_t i = 0; i < parent.size(); ++i) {
+                if (branch < original.size())
+                    EXPECT_EQ(amplitudes[branch][i], parent[i]);
+                else
+                    EXPECT_NEAR(
+                        std::abs(amplitudes[branch][i] - imaginary * parent[i]), 0., phase_tol);
+            }
+        }
+        EXPECT_EQ(result.counts[0] + result.counts[2], shots);
+        EXPECT_EQ(result.counts[1] + result.counts[3], shots);
+        EXPECT_EQ(inputs.get_amplitudes(), original);
+
+        const auto empty = circuit.simulate_noise(
+            StateVectorBatched<Prec, Space>::uninitialized_state(0, n_qubits), shots, {}, seed);
+        EXPECT_EQ(empty.states.n_qubits(), n_qubits);
+        EXPECT_EQ(empty.states.batch_size(), 0);
+        EXPECT_TRUE(empty.input_indices.empty());
+        EXPECT_TRUE(empty.counts.empty());
+    }
+}
+
 TYPED_TEST(CircuitTest, SimulateNoisePreservesZeroShotsAndParameterValidation) {
     constexpr auto Prec = TestFixture::Prec;
     constexpr auto Space = TestFixture::Space;

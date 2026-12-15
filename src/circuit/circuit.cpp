@@ -681,9 +681,7 @@ auto gather_noise_branches(const typename Circuit<Prec>::template BatchedNoiseRe
     typename Circuit<Prec>::template BatchedNoiseResult<Space> {
     using Batch = StateVectorBatched<Prec, Space>;
     using ExecSpace = internal::SpaceType<Space>;
-    using GatherPolicy =
-        Kokkos::MDRangePolicy<ExecSpace,
-                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
+    using GatherPolicy = Kokkos::RangePolicy<ExecSpace, Kokkos::IndexType<std::int64_t>>;
     typename Circuit<Prec>::template BatchedNoiseResult<Space> next{
         Batch::uninitialized_state(split.branch_count, source.states.n_qubits()), {}, {}};
     next.input_indices.reserve(split.branch_count);
@@ -701,10 +699,16 @@ auto gather_noise_branches(const typename Circuit<Prec>::template BatchedNoiseRe
         const auto source_view = source.states._raw;
         const auto target_view = next.states._raw;
         const auto device_parents = internal::convert_vector_to_view<std::uint64_t, Space>(parents);
+        const auto n_qubits = next.states.n_qubits();
+        const auto mask = next.states.dim() - 1;
+        const auto flat_dim = next.states.flat_dim();
+        // Match the full-batch gate kernels' first-touch partition while respecting the row stride.
         Kokkos::parallel_for(
             "gather_noise_branches",
-            GatherPolicy({0, 0}, {split.branch_count, next.states.dim()}),
-            KOKKOS_LAMBDA(std::uint64_t branch, std::uint64_t i) {
+            GatherPolicy(0, static_cast<std::int64_t>(flat_dim)),
+            KOKKOS_LAMBDA(std::uint64_t idx) {
+                const auto branch = idx >> n_qubits;
+                const auto i = idx & mask;
                 target_view(branch, i) = source_view(device_parents(branch), i);
             });
     }
