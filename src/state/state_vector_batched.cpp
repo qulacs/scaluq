@@ -37,12 +37,21 @@ void StateVectorBatched<Prec, Space>::set_state_vector(const StateVector<Prec, S
             "Error: StateVectorBatched::set_state_vector(const StateVector&): Dimensions of "
             "source and destination views do not match.");
     }
+    const auto input = state._raw;
+    const auto output = _raw;
+    const auto n_qubits = _n_qubits;
+    const auto basis_mask = _dim - 1;
+    const auto* input_data = input.data();
     Kokkos::parallel_for(
         "set_state_vector",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>({0, 0},
-                                                                           {_batch_size, _dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t batch_id, std::uint64_t i) {
-            _raw(batch_id, i) = state._raw(i);
+        Kokkos::RangePolicy<ExecutionSpaceType>(0, flat_dim()),
+        KOKKOS_LAMBDA(std::uint64_t idx) {
+            const auto b = idx >> n_qubits;
+            const auto i = idx & basis_mask;
+            // A source row in this batch must stay read-only during the broadcast.
+            if (&output(b, 0) != input_data) {
+                output(b, i) = input(i);
+            }
         });
 }
 
@@ -99,11 +108,11 @@ void StateVectorBatched<Prec, Space>::set_computational_basis(std::uint64_t basi
             "Error: StateVectorBatched::set_computational_basis(std::uint64_t): "
             "index of computational basis must be smaller than 2^qubit_count");
     }
+    // First-touch pages in the same logical order as the flat gate kernels.
     Kokkos::parallel_for(
         "set_computational_basis",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>({0, 0},
-                                                                           {_batch_size, _dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t b, std::uint64_t i) { _raw(b, i) = (i == basis); });
+        Kokkos::RangePolicy<ExecutionSpaceType>(0, flat_dim()),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) { at_unsafe(idx) = ((idx & (_dim - 1)) == basis); });
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -135,19 +144,19 @@ StateVectorBatched<Prec, Space> StateVectorBatched<Prec, Space>::Haar_random_sta
     std::uint64_t n_qubits,
     bool set_same_state,
     std::optional<std::uint64_t> seed) {
+    auto states(StateVectorBatched<Prec, Space>::uninitialized_state(batch_size, n_qubits));
+    if (batch_size == 0) return states;
     std::uint64_t actual_seed = internal::resolve_seed(seed);
     Kokkos::Random_XorShift64_Pool<internal::SpaceType<Space>> rand_pool(actual_seed);
-    auto states(StateVectorBatched<Prec, Space>::uninitialized_state(batch_size, n_qubits));
     if (set_same_state) {
         states.set_state_vector(StateVector<Prec, Space>::Haar_random_state(n_qubits, actual_seed));
     } else {
         Kokkos::parallel_for(
             "Haar_random_state",
-            Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>(
-                {0, 0}, {states.batch_size(), states.dim()}),
-            KOKKOS_LAMBDA(std::uint64_t b, std::uint64_t i) {
+            Kokkos::RangePolicy<ExecutionSpaceType>(0, states.flat_dim()),
+            KOKKOS_LAMBDA(std::uint64_t idx) {
                 auto rand_gen = rand_pool.get_state();
-                states._raw(b, i) =
+                states.at_unsafe(idx) =
                     ComplexType(rand_gen.normal(0.0, 1.0), rand_gen.normal(0.0, 1.0));
                 rand_pool.free_state(rand_gen);
             });
@@ -356,24 +365,23 @@ void StateVectorBatched<Prec, Space>::add_state_vector_with_coef(const StdComple
             "Error: StateVectorBatched::add_state_vector(const StateVectorBatched&): invalid "
             "states");
     }
+    const ComplexType weight(coef);
+    const auto input = states._raw;
     Kokkos::parallel_for(
         "add_state_vector_with_coef",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>({0, 0},
-                                                                           {_batch_size, _dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t batch_id, std::uint64_t i) {
-            _raw(batch_id, i) += ComplexType(coef) * states._raw(batch_id, i);
+        Kokkos::RangePolicy<ExecutionSpaceType>(0, flat_dim()),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) {
+            at_unsafe(idx) += weight * input(idx >> _n_qubits, idx & (_dim - 1));
         });
 }
 
 template <Precision Prec, ExecutionSpace Space>
 void StateVectorBatched<Prec, Space>::multiply_coef(const StdComplex& coef) {
+    const ComplexType weight(coef);
     Kokkos::parallel_for(
         "multiply_coef",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>, Kokkos::Rank<2>>({0, 0},
-                                                                           {_batch_size, _dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t batch_id, std::uint64_t i) {
-            _raw(batch_id, i) *= ComplexType(coef);
-        });
+        Kokkos::RangePolicy<ExecutionSpaceType>(0, flat_dim()),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) { at_unsafe(idx) *= weight; });
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -386,8 +394,8 @@ void StateVectorBatched<Prec, Space>::multiply_coef(const std::vector<StdComplex
         std::vector<ComplexType>(coefs.begin(), coefs.end()));
     Kokkos::parallel_for(
         "multiply_batch_coefs",
-        Kokkos::MDRangePolicy<ExecutionSpaceType, Kokkos::Rank<2>>({0, 0}, {_batch_size, _dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t b, std::uint64_t i) { _raw(b, i) *= weights(b); });
+        Kokkos::RangePolicy<ExecutionSpaceType>(0, flat_dim()),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) { at_unsafe(idx) *= weights(idx >> _n_qubits); });
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -403,8 +411,10 @@ void StateVectorBatched<Prec, Space>::add_state_vector_with_coef(
     auto input = states._raw;
     Kokkos::parallel_for(
         "add_batch_coefs",
-        Kokkos::MDRangePolicy<ExecutionSpaceType, Kokkos::Rank<2>>({0, 0}, {_batch_size, _dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t b, std::uint64_t i) {
+        Kokkos::RangePolicy<ExecutionSpaceType>(0, flat_dim()),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) {
+            const auto b = idx >> _n_qubits;
+            const auto i = idx & (_dim - 1);
             _raw(b, i) += weights(b) * input(b, i);
         });
 }
@@ -479,6 +489,63 @@ std::vector<StdComplex> StateVectorBatched<Prec, Space>::inner_product(
     return output;
 }
 
+namespace internal {
+
+template <class Exec, class InputView, class OutputView>
+static void copy_batched_views(const InputView& input,
+                               const OutputView& output,
+                               std::uint64_t n_qubits,
+                               std::uint64_t dim,
+                               std::uint64_t flat_dim) {
+    const auto basis_mask = dim - 1;
+    const Exec exec;
+    Kokkos::parallel_for(
+        "copy_batched_views",
+        Kokkos::RangePolicy<Exec>(exec, 0, flat_dim),
+        KOKKOS_LAMBDA(std::uint64_t idx) {
+            const auto b = idx >> n_qubits;
+            const auto i = idx & basis_mask;
+            output(b, i) = input(b, i);
+        });
+    // Like two-argument Kokkos::deep_copy, complete the copy before returning.
+    exec.fence();
+}
+
+template <ExecutionSpace DestSpace, Precision Prec, ExecutionSpace Space>
+static StateVectorBatched<Prec, DestSpace> copy_to_space(
+    const StateVectorBatched<Prec, Space>& source) {
+    auto dest = StateVectorBatched<Prec, DestSpace>::uninitialized_state(source.batch_size(),
+                                                                         source.n_qubits());
+    if (source.batch_size() == 0) return dest;
+
+    using SourceExec = SpaceType<Space>;
+    using DestExec = SpaceType<DestSpace>;
+    if constexpr (std::is_same_v<typename SourceExec::memory_space,
+                                 typename DestExec::memory_space>) {
+        if constexpr (!std::is_same_v<SourceExec, DestExec>) SourceExec{}.fence();
+        copy_batched_views<DestExec>(
+            source._raw, dest._raw, source.n_qubits(), source.dim(), source.flat_dim());
+    } else {
+        using Value = Complex<Prec>;
+        Kokkos::View<Value**, Kokkos::LayoutRight, SourceExec> source_contiguous(
+            Kokkos::ViewAllocateWithoutInitializing("source_contiguous"),
+            source.batch_size(),
+            source.dim());
+        copy_batched_views<SourceExec>(
+            source._raw, source_contiguous, source.n_qubits(), source.dim(), source.flat_dim());
+        Kokkos::View<Value**, Kokkos::LayoutRight, DestExec> dest_contiguous(
+            Kokkos::ViewAllocateWithoutInitializing("destination_contiguous"),
+            source.batch_size(),
+            source.dim());
+        Kokkos::deep_copy(dest_contiguous, source_contiguous);
+        copy_batched_views<DestExec>(
+            dest_contiguous, dest._raw, source.n_qubits(), source.dim(), source.flat_dim());
+    }
+    return dest;
+}
+
+}  // namespace internal
+
 template <Precision Prec, ExecutionSpace Space>
 void StateVectorBatched<Prec, Space>::load(const std::vector<std::vector<StdComplex>>& states) {
     if (states.size() != _batch_size) {
@@ -495,17 +562,29 @@ void StateVectorBatched<Prec, Space>::load(const std::vector<std::vector<StdComp
         }
     }
 
-    Kokkos::View<ComplexType**, Kokkos::LayoutRight, Kokkos::HostSpace> host_contiguous(
-        "host_contiguous", _batch_size, _dim);
-    for (std::uint64_t b = 0; b < states.size(); ++b) {
-        for (std::uint64_t i = 0; i < states[0].size(); ++i) {
-            host_contiguous(b, i) = states[b][i];
+    if (_batch_size == 0) return;
+    if constexpr (std::is_same_v<typename ExecutionSpaceType::memory_space, Kokkos::HostSpace>) {
+        const ExecutionSpaceType exec;
+        Kokkos::parallel_for("load_batched_host",
+                             Kokkos::RangePolicy<ExecutionSpaceType>(exec, 0, flat_dim()),
+                             [&](std::uint64_t idx) {
+                                 at_unsafe(idx) = states[idx >> _n_qubits][idx & (_dim - 1)];
+                             });
+        exec.fence();
+    } else {
+        Kokkos::View<ComplexType**, Kokkos::LayoutRight, Kokkos::HostSpace> host_contiguous(
+            Kokkos::ViewAllocateWithoutInitializing("host_contiguous"), _batch_size, _dim);
+        for (std::uint64_t b = 0; b < _batch_size; ++b) {
+            for (std::uint64_t i = 0; i < _dim; ++i) {
+                host_contiguous(b, i) = states[b][i];
+            }
         }
+        Kokkos::View<ComplexType**, Kokkos::LayoutRight, ExecutionSpaceType> device_contiguous(
+            Kokkos::ViewAllocateWithoutInitializing("device_contiguous"), _batch_size, _dim);
+        Kokkos::deep_copy(device_contiguous, host_contiguous);
+        internal::copy_batched_views<ExecutionSpaceType>(
+            device_contiguous, _raw, _n_qubits, _dim, flat_dim());
     }
-    Kokkos::View<ComplexType**, Kokkos::LayoutRight, internal::SpaceType<Space>> device_contiguous(
-        "device_contiguous", _batch_size, _dim);
-    Kokkos::deep_copy(device_contiguous, host_contiguous);
-    Kokkos::deep_copy(_raw, device_contiguous);
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -535,31 +614,13 @@ StateVectorBatched<Prec, Space> StateVectorBatched<Prec, Space>::copy() const {
 template <Precision Prec, ExecutionSpace Space>
 StateVectorBatched<Prec, ExecutionSpace::Default>
 StateVectorBatched<Prec, Space>::copy_to_default_space() const {
-    auto cp = StateVectorBatched<Prec, ExecutionSpace::Default>::uninitialized_state(_batch_size,
-                                                                                     _n_qubits);
-    Kokkos::View<ComplexType**, Kokkos::LayoutRight, internal::SpaceType<Space>> source_contiguous(
-        "source_contiguous", _batch_size, _dim);
-    Kokkos::deep_copy(source_contiguous, _raw);
-    Kokkos::View<ComplexType**, Kokkos::LayoutRight, internal::SpaceType<ExecutionSpace::Default>>
-        destination_contiguous("destination_contiguous", _batch_size, _dim);
-    Kokkos::deep_copy(destination_contiguous, source_contiguous);
-    Kokkos::deep_copy(cp._raw, destination_contiguous);
-    return cp;
+    return internal::copy_to_space<ExecutionSpace::Default>(*this);
 }
 
 template <Precision Prec, ExecutionSpace Space>
 StateVectorBatched<Prec, ExecutionSpace::Host> StateVectorBatched<Prec, Space>::copy_to_host_space()
     const {
-    auto cp =
-        StateVectorBatched<Prec, ExecutionSpace::Host>::uninitialized_state(_batch_size, _n_qubits);
-    Kokkos::View<ComplexType**, Kokkos::LayoutRight, internal::SpaceType<Space>> source_contiguous(
-        "source_contiguous", _batch_size, _dim);
-    Kokkos::deep_copy(source_contiguous, _raw);
-    Kokkos::View<ComplexType**, Kokkos::LayoutRight, internal::SpaceType<ExecutionSpace::Host>>
-        destination_contiguous("destination_contiguous", _batch_size, _dim);
-    Kokkos::deep_copy(destination_contiguous, source_contiguous);
-    Kokkos::deep_copy(cp._raw, destination_contiguous);
-    return cp;
+    return internal::copy_to_space<ExecutionSpace::Host>(*this);
 }
 
 template <Precision Prec, ExecutionSpace Space>

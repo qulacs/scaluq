@@ -26,51 +26,93 @@ TYPED_TEST(StateVectorBatchedTest, HaarRandomStateNorm) {
 TYPED_TEST(StateVectorBatchedTest, LoadAndAmplitudes) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
-    const std::uint64_t batch_size = 4, n_qubits = 3;
+    const std::uint64_t batch_size = 513, n_qubits = 3;
     const std::uint64_t dim = 1 << n_qubits;
     std::vector states_h(batch_size, std::vector<StdComplex>(dim));
     for (std::uint64_t b = 0; b < batch_size; ++b) {
         for (std::uint64_t i = 0; i < dim; ++i) {
-            states_h[b][i] = b * dim + i;
+            states_h[b][i] = StdComplex(b % 256, i);
         }
     }
     StateVectorBatched<Prec, Space> states(batch_size, n_qubits);
 
     states.load(states_h);
-    auto amps = states.get_amplitudes();
-    for (std::uint64_t b = 0; b < batch_size; ++b) {
-        for (std::uint64_t i = 0; i < dim; ++i) {
-            ASSERT_EQ(amps[b][i].real(), b * dim + i);
-        }
-    }
+    EXPECT_EQ(states.get_amplitudes(), states_h);
 }
 
 TYPED_TEST(StateVectorBatchedTest, SpaceConversionCreatesIndependentCopy) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
-    const std::uint64_t batch_size = 4, n_qubits = 3;
-    auto states =
-        StateVectorBatched<Prec, Space>::Haar_random_state(batch_size, n_qubits, false, 0);
-    const auto original = states.get_amplitudes();
+    for (auto [batch_size, n_qubits] : {std::pair{4ULL, 3ULL}, std::pair{2ULL, 1ULL}}) {
+        SCOPED_TRACE(batch_size);
+        auto states =
+            StateVectorBatched<Prec, Space>::Haar_random_state(batch_size, n_qubits, false, 0);
+        const auto original = states.get_amplitudes();
 
-    auto states_default = states.copy_to_default_space();
-    auto states_host = states.copy_to_host_space();
-    auto default_amp = states_default.get_amplitudes();
-    auto host_amp = states_host.get_amplitudes();
+        auto states_default = states.copy_to_default_space();
+        auto states_host = states.copy_to_host_space();
+        const auto default_amp = states_default.get_amplitudes();
+        const auto host_amp = states_host.get_amplitudes();
 
-    for (std::uint64_t b = 0; b < batch_size; ++b) {
-        for (std::uint64_t i = 0; i < states.dim(); ++i) {
-            ASSERT_NEAR(default_amp[b][i].real(), original[b][i].real(), eps<Prec>);
-            ASSERT_NEAR(default_amp[b][i].imag(), original[b][i].imag(), eps<Prec>);
-            ASSERT_NEAR(host_amp[b][i].real(), original[b][i].real(), eps<Prec>);
-            ASSERT_NEAR(host_amp[b][i].imag(), original[b][i].imag(), eps<Prec>);
+        for (std::uint64_t b = 0; b < batch_size; ++b) {
+            for (std::uint64_t i = 0; i < states.dim(); ++i) {
+                ASSERT_NEAR(default_amp[b][i].real(), original[b][i].real(), eps<Prec>);
+                ASSERT_NEAR(default_amp[b][i].imag(), original[b][i].imag(), eps<Prec>);
+                ASSERT_NEAR(host_amp[b][i].real(), original[b][i].real(), eps<Prec>);
+                ASSERT_NEAR(host_amp[b][i].imag(), original[b][i].imag(), eps<Prec>);
+            }
         }
-    }
 
-    states_default.view_state_vector_at(0).set_amplitude_at(0, StdComplex(0.25, -0.5));
-    auto unchanged = states.get_state_vector_at(0).get_amplitude_at(0);
-    ASSERT_NEAR(unchanged.real(), original[0][0].real(), eps<Prec>);
-    ASSERT_NEAR(unchanged.imag(), original[0][0].imag(), eps<Prec>);
+        states_default.view_state_vector_at(0).set_amplitude_at(0, StdComplex(0.25, -0.5));
+        states_host.view_state_vector_at(0).set_amplitude_at(0, StdComplex(0.25, -0.5));
+        EXPECT_EQ(states.get_amplitudes(), original);
+    }
+}
+
+TYPED_TEST(StateVectorBatchedTest, BroadcastIntoPaddedRows) {
+    constexpr auto Prec = TestFixture::Prec;
+    constexpr auto Space = TestFixture::Space;
+    StateVectorBatched<Prec, Space> states(2, 1);
+    StateVector<Prec, Space> source(1);
+    const std::vector<StdComplex> amplitudes{{0.5, 0.25}, {-0.25, 0.5}};
+    EXPECT_EQ(states.get_amplitudes(), (std::vector<std::vector<StdComplex>>(2, {1., 0.})));
+    states.set_computational_basis(1);
+    EXPECT_EQ(states.get_amplitudes(), (std::vector<std::vector<StdComplex>>(2, {0., 1.})));
+    source.load(amplitudes);
+    states.set_state_vector(source);
+    EXPECT_EQ(states.get_amplitudes(), std::vector<std::vector<StdComplex>>(2, amplitudes));
+}
+
+TYPED_TEST(StateVectorBatchedTest, BroadcastFromOwnRow) {
+    constexpr auto Prec = TestFixture::Prec;
+    constexpr auto Space = TestFixture::Space;
+    StateVectorBatched<Prec, Space> states(2, 1);
+    const std::vector<StdComplex> amplitudes{{0.5, 0.25}, {-0.25, 0.5}};
+    states.load({amplitudes, {0., 1.}});
+
+    states.set_state_vector(states.view_state_vector_at(0));
+
+    EXPECT_EQ(states.get_amplitudes(), std::vector<std::vector<StdComplex>>(2, amplitudes));
+}
+
+TYPED_TEST(StateVectorBatchedTest, EmptyBatch) {
+    constexpr auto Prec = TestFixture::Prec;
+    constexpr auto Space = TestFixture::Space;
+    using Batch = StateVectorBatched<Prec, Space>;
+    const std::vector<StdComplex> coefs;
+    Batch states(0, 1);
+    states.load(std::vector<std::vector<StdComplex>>{});
+    EXPECT_THROW(states.load(std::vector<std::vector<StdComplex>>{{1., 0.}}), std::runtime_error);
+    states.set_state_vector(StateVector<Prec, Space>(1));
+    states.multiply_coef(2.);
+    states.multiply_coef(coefs);
+    states.add_state_vector_with_coef(1., states);
+    states.add_state_vector_with_coef(coefs, states);
+
+    EXPECT_TRUE(states.get_amplitudes().empty());
+    EXPECT_TRUE(states.copy_to_default_space().get_amplitudes().empty());
+    EXPECT_TRUE(states.copy_to_host_space().get_amplitudes().empty());
+    EXPECT_TRUE(Batch::Haar_random_state(0, 1, false, 0).get_amplitudes().empty());
 }
 
 TYPED_TEST(StateVectorBatchedTest, OperateState) {
@@ -333,9 +375,12 @@ TYPED_TEST(StateVectorBatchedTest, WeightedValidationAndZeroQubits) {
     constexpr auto Space = TestFixture::Space;
     using Batch = StateVectorBatched<Prec, Space>;
     Batch src(2, 0), dst(2, 0);
+    EXPECT_EQ(src.get_amplitudes(), (std::vector<std::vector<StdComplex>>{{1.}, {1.}}));
     src.load({{{1., 0.}}, {{2., 0.}}});
     dst.load({{{2., 0.}}, {{3., 0.}}});
     auto before = dst.get_amplitudes();
+    EXPECT_THROW(dst.load(std::vector<std::vector<StdComplex>>{{4.}, {}}), std::runtime_error);
+    EXPECT_EQ(dst.get_amplitudes(), before);
     EXPECT_THROW(dst.multiply_coef(std::vector<StdComplex>{StdComplex(1.)}), std::invalid_argument);
     EXPECT_EQ(dst.get_amplitudes(), before);
     EXPECT_THROW(dst.add_state_vector_with_coef(std::vector<StdComplex>{StdComplex(1.)}, src),
@@ -345,6 +390,8 @@ TYPED_TEST(StateVectorBatchedTest, WeightedValidationAndZeroQubits) {
     auto actual = dst.get_amplitudes();
     EXPECT_EQ(actual[0][0], StdComplex(3, 0));
     EXPECT_EQ(actual[1][0], StdComplex(5, 0));
+    EXPECT_EQ(dst.copy_to_default_space().get_amplitudes(), actual);
+    EXPECT_EQ(dst.copy_to_host_space().get_amplitudes(), actual);
     Batch empty(0, 0);
     EXPECT_EQ(empty.get_linear_combination({}).get_amplitudes(),
               (std::vector<StdComplex>{StdComplex(0.)}));
