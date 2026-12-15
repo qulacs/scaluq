@@ -40,6 +40,14 @@ However, if you plan to make substantial changes that require multiple PRs, plea
 When you create a PR, the manually written diff (excluding automatically generated files) should ideally not exceed about 300 lines.  
 If you need to submit a larger PR, please consult the maintainers first so a dedicated feature branch can be created for review.
 
+### Automated Review
+Pull requests may receive automated review comments from an LLM based on `AGENTS.md`.
+Before requesting a maintainer's review, please respond to each comment briefly:
+- If you addressed the feedback, note how it was resolved (e.g., the change or commit made).
+- If you disagree or consider a comment out of scope or a false positive, explain why instead of making unnecessary changes.
+
+Automated comments are advisory; maintainers make the final decision, and your replies help keep human review focused on real design points.
+
 ## Requirements for Merging a PR
 
 - The patch is legally compliant under the project's LICENSE.
