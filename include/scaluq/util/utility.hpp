@@ -194,25 +194,34 @@ void convert_vector_to_view(const std::vector<Source>& source,
         throw std::invalid_argument("Vector and destination view must have the same length.");
     }
 
-    if constexpr (std::is_same_v<Source, Value>) {
-        Kokkos::deep_copy(destination, wrapped_host_view(source));
-    } else {
-        using ViewType = Kokkos::View<Value*, Properties...>;
+    using ViewType = Kokkos::View<Value*, Properties...>;
+    constexpr bool is_host_view =
+        std::is_same_v<typename ViewType::memory_space, Kokkos::HostSpace>;
+    // Write host views on their own execution space: HostSerial stays single-threaded, and OpenMP
+    // first-touches the pages with the same static partition as flat state-vector kernels.
+    using HostExec = std::conditional_t<is_host_view,
+                                        typename ViewType::execution_space,
+                                        Kokkos::DefaultHostExecutionSpace>;
+
+    if constexpr (!std::is_same_v<Source, Value>) {
+        const HostExec exec;
         const auto host_view = Kokkos::create_mirror_view(
             Kokkos::WithoutInitializing, Kokkos::HostSpace{}, destination);
-        const auto convert = [host_view, values = source.data()](std::size_t i) {
-            host_view(i) = static_cast<Value>(values[i]);
-        };
-        if constexpr (std::is_same_v<typename ViewType::memory_space, Kokkos::HostSpace>) {
-            for (std::size_t i = 0; i < count; ++i) {
-                convert(i);
-            }
-        } else {
-            Kokkos::parallel_for("convert_host_vector",
-                                 Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(0, count),
-                                 convert);
-            Kokkos::deep_copy(destination, host_view);
-        }
+        Kokkos::parallel_for("convert_host_vector",
+                             Kokkos::RangePolicy<HostExec, Kokkos::IndexType<std::int64_t>>(
+                                 exec, 0, static_cast<std::int64_t>(count)),
+                             [host_view, values = source.data()](std::int64_t i) {
+                                 host_view(i) = static_cast<Value>(values[i]);
+                             });
+        exec.fence();  // The caller may release source after returning.
+        if constexpr (!is_host_view) Kokkos::deep_copy(destination, host_view);
+    } else if constexpr (is_host_view) {
+        // Two-argument deep_copy would run large copies on OpenMP even for HostSerial views.
+        const HostExec exec;
+        Kokkos::deep_copy(exec, destination, wrapped_host_view(source));
+        exec.fence();
+    } else {
+        Kokkos::deep_copy(destination, wrapped_host_view(source));
     }
 }
 

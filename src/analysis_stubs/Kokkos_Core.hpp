@@ -33,6 +33,7 @@ struct Serial {
     using scratch_memory_space = ScratchMemorySpace;
     Serial() = default;
     static int concurrency() { return 1; }
+    void fence() const {}
 };
 struct OpenMP {
     using memory_space = HostSpace;
@@ -40,6 +41,7 @@ struct OpenMP {
     using scratch_memory_space = ScratchMemorySpace;
     OpenMP() = default;
     static int concurrency() { return 1; }
+    void fence() const {}
 };
 struct HostSpace {};
 struct SharedSpace {};
@@ -78,17 +80,19 @@ template <unsigned Flags = 0>
 struct MemoryTraits {};
 using MemoryUnmanaged = MemoryTraits<Unmanaged>;
 
-namespace Impl {
-struct WithoutInitializing_t {};
-}
-inline constexpr Impl::WithoutInitializing_t WithoutInitializing{};
-
 // ── Allocation tag ─────────────────────────────────────────────────────────
 struct ViewAllocateWithoutInitializing {
     const char* label;
     explicit ViewAllocateWithoutInitializing(const char* l = "") : label(l) {}
     explicit ViewAllocateWithoutInitializing(const std::string& s) : label(s.c_str()) {}
 };
+
+struct WithoutInitializing_t {};
+inline constexpr WithoutInitializing_t WithoutInitializing{};
+
+inline ViewAllocateWithoutInitializing view_alloc(WithoutInitializing_t, const char* label) {
+    return ViewAllocateWithoutInitializing(label);
+}
 
 // ── Rank tag ───────────────────────────────────────────────────────────────
 enum class Iterate { Default, Left, Right };
@@ -213,6 +217,7 @@ public:
     using size_type = std::size_t;
     using HostMirror = View<DataType, HostSpace>;
     using memory_space = HostSpace;
+    using execution_space = DefaultHostExecutionSpace;
 
     View() = default;
     explicit View(const char*, size_type = 0, size_type = 0) {}
@@ -254,7 +259,10 @@ public:
 struct PerTeam;
 struct ParallelForTag {};
 
-template <class ExecSpace = DefaultExecutionSpace>
+template <class T>
+struct IndexType {};
+
+template <class ExecSpace = DefaultExecutionSpace, class... Properties>
 struct RangePolicy {
     RangePolicy(std::size_t, std::size_t) {}
     RangePolicy(const ExecSpace&, std::size_t, std::size_t) {}
@@ -336,6 +344,9 @@ inline void single(Scope, Closure&&) {}
 template <class D, class S>
 inline void deep_copy(D&&, S&&) {}
 
+template <class ExecSpace, class D, class S>
+inline void deep_copy(const ExecSpace&, D&&, S&&) {}
+
 template <class V>
 inline auto create_mirror_view(const V& v) {
     return v;
@@ -347,7 +358,7 @@ inline auto create_mirror_view(Space, const V& v) {
 }
 
 template <class Space, class V>
-inline auto create_mirror_view(Impl::WithoutInitializing_t, Space, const V& v) {
+inline auto create_mirror_view(WithoutInitializing_t, Space, const V& v) {
     return v;
 }
 
