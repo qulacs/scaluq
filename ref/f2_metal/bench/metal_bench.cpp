@@ -56,15 +56,17 @@ int main(int argc, char** argv) {
         struct G {
             const char* name;
             Gate<Prec> gate;
+            double traffic;
         };
-        std::vector<G> gates = {{"H(0)", gate::H<Prec>(0)},
-                                {"H(n-1)", gate::H<Prec>(n - 1)},
-                                {"X(0)", gate::X<Prec>(0)},
-                                {"CX(0,n-1)", gate::CX<Prec>(0, n - 1)},
-                                {"RX(n/2)", gate::RX<Prec>(n / 2, 0.3)}};
+        // CX reads and writes only the control-selected half (N/4 pairs).
+        std::vector<G> gates = {{"H(0)", gate::H<Prec>(0), 2.0 * bytes},
+                                {"H(n-1)", gate::H<Prec>(n - 1), 2.0 * bytes},
+                                {"X(0)", gate::X<Prec>(0), 2.0 * bytes},
+                                {"CX(0,n-1)", gate::CX<Prec>(0, n - 1), bytes},
+                                {"RX(n/2)", gate::RX<Prec>(n / 2, 0.3), 2.0 * bytes}};
         for (auto& g : gates) {
             double ms = time_ms(reps, [&] { g.gate->update_quantum_state(state); });
-            report(g.name, ms, 2.0 * bytes, state.get_squared_norm());
+            report(g.name, ms, g.traffic, state.get_squared_norm());
         }
         double norm = 0;
         double ms = time_ms(reps, [&] { norm = state.get_squared_norm(); });
