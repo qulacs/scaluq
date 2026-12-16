@@ -137,14 +137,20 @@ if(SCALUQ_USE_SYCL)
 endif(SCALUQ_USE_SYCL)
 
 ### Fetch dependencies ###
-# Kokkos
-FetchContent_Declare(
-    kokkos
-    GIT_REPOSITORY https://github.com/kokkos/kokkos
-    GIT_TAG d9397f95a04a0334d327647e64ab7f1882ca0664 # 5.2.0
-)
-FetchContent_MakeAvailable(kokkos)
-set_property(TARGET kokkoscore PROPERTY POSITION_INDEPENDENT_CODE ON)
+option(SCALUQ_USE_INSTALLED_KOKKOS "Use an independently installed Kokkos package" OFF)
+if(SCALUQ_USE_INSTALLED_KOKKOS)
+    find_package(Kokkos CONFIG REQUIRED)
+    set(EIGEN_BUILD_CMAKE_PACKAGE ON)
+    set(JSON_Install ON)
+else()
+    FetchContent_Declare(
+        kokkos
+        GIT_REPOSITORY https://github.com/kokkos/kokkos
+        GIT_TAG d9397f95a04a0334d327647e64ab7f1882ca0664 # 5.2.0
+    )
+    FetchContent_MakeAvailable(kokkos)
+    set_property(TARGET kokkoscore PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
 
 # Eigen
 FetchContent_Declare(
