@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <string>
 
 #define KOKKOS_INLINE_FUNCTION inline
@@ -18,6 +19,9 @@
 #define KOKKOS_CLASS_LAMBDA [=, *this]
 
 namespace Kokkos {
+
+template <typename T>
+inline constexpr T finite_max_v = std::numeric_limits<T>::max();
 
 // ── Memory / execution space stubs ─────────────────────────────────────────
 // Forward-declare HostSpace so Serial/OpenMP can reference it in memory_space.
@@ -33,6 +37,7 @@ struct Serial {
     using scratch_memory_space = ScratchMemorySpace;
     Serial() = default;
     static int concurrency() { return 1; }
+    void fence() const {}
 };
 struct OpenMP {
     using memory_space = HostSpace;
@@ -40,6 +45,7 @@ struct OpenMP {
     using scratch_memory_space = ScratchMemorySpace;
     OpenMP() = default;
     static int concurrency() { return 1; }
+    void fence() const {}
 };
 struct HostSpace {};
 struct SharedSpace {};
@@ -84,6 +90,13 @@ struct ViewAllocateWithoutInitializing {
     explicit ViewAllocateWithoutInitializing(const char* l = "") : label(l) {}
     explicit ViewAllocateWithoutInitializing(const std::string& s) : label(s.c_str()) {}
 };
+
+struct WithoutInitializing_t {};
+inline constexpr WithoutInitializing_t WithoutInitializing{};
+
+inline ViewAllocateWithoutInitializing view_alloc(WithoutInitializing_t, const char* label) {
+    return ViewAllocateWithoutInitializing(label);
+}
 
 // ── Rank tag ───────────────────────────────────────────────────────────────
 enum class Iterate { Default, Left, Right };
@@ -246,7 +259,10 @@ public:
 struct PerTeam;
 struct ParallelForTag {};
 
-template <class ExecSpace = DefaultExecutionSpace>
+template <class T>
+struct IndexType {};
+
+template <class ExecSpace = DefaultExecutionSpace, class... Properties>
 struct RangePolicy {
     RangePolicy(std::size_t, std::size_t) {}
     RangePolicy(const ExecSpace&, std::size_t, std::size_t) {}
@@ -375,6 +391,11 @@ inline T max(T a, T b) {
     return a > b ? a : b;
 }
 
+template <class T>
+inline constexpr const T& min(const T& a, const T& b) {
+    return b < a ? b : a;
+}
+
 inline std::uint64_t popcount(std::uint64_t x) {
     return static_cast<std::uint64_t>(__builtin_popcountll(x));
 }
@@ -400,6 +421,8 @@ KOKKOS_STUB_UNARY_MATH_FUNCTION(sinh)
 KOKKOS_STUB_UNARY_MATH_FUNCTION(cosh)
 
 #undef KOKKOS_STUB_UNARY_MATH_FUNCTION
+
+using std::nextafter;
 
 // ── Math constants ─────────────────────────────────────────────────────────
 namespace numbers {

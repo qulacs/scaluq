@@ -1,11 +1,20 @@
+#include <bit>
 #include <scaluq/prec_space.hpp>
 #include <scaluq/state/density_matrix.hpp>
 #include <scaluq/util/device_random.hpp>
 #include <scaluq/util/math.hpp>
+#include <stdexcept>
+#include <type_traits>
 
 #include "sampling.hpp"
 
 namespace scaluq {
+namespace {
+// The flattened range can exceed the 32-bit index type used by some backends.
+template <typename Exec>
+using MatrixRangePolicy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::int64_t>>;
+}  // namespace
+
 template <Precision Prec, ExecutionSpace Space>
 DensityMatrix<Prec, Space>::DensityMatrix(std::uint64_t n_qubits)
     : _n_qubits(n_qubits),
@@ -17,10 +26,13 @@ DensityMatrix<Prec, Space>::DensityMatrix(std::uint64_t n_qubits)
 
 template <Precision Prec, ExecutionSpace Space>
 DensityMatrix<Prec, Space>::DensityMatrix(RawView view, bool is_hermitian)
-    : _n_qubits(std::bit_width(view.extent(0)) - 1),
-      _dim(view.extent(0)),
-      _is_hermitian(is_hermitian),
-      _raw(view) {}
+    : _dim(view.extent(0)), _is_hermitian(is_hermitian), _raw(view) {
+    if (_dim != view.extent(1) || (_dim != 0 && !std::has_single_bit(_dim))) {
+        throw std::invalid_argument(
+            "DensityMatrix: RawView must be empty or square with a power-of-two dimension.");
+    }
+    _n_qubits = _dim == 0 ? 0 : std::bit_width(_dim) - 1;
+}
 
 template <Precision Prec, ExecutionSpace Space>
 DensityMatrix<Prec, Space>::DensityMatrix(const StateVector<Prec, Space>& other)
@@ -123,16 +135,30 @@ void DensityMatrix<Prec, Space>::load(const ComplexMatrix& other, bool is_hermit
             "does not match density matrix size.");
     }
     _is_hermitian = is_hermitian;
-    auto host_view = Kokkos::create_mirror_view(this->_raw);
-
-    for (std::uint64_t i = 0; i < _dim; i++) {
-        for (std::uint64_t j = 0; j < _dim; j++) {
-            const auto& c = other(i, j);
-            host_view(i, j) =
-                ComplexType(static_cast<FloatType>(c.real()), static_cast<FloatType>(c.imag()));
-        }
+    const auto n_qubits = _n_qubits;
+    const auto mask = _dim - 1;
+    const auto convert = [&](const auto& dst, const auto& exec) {
+        using Exec = std::remove_cvref_t<decltype(exec)>;
+        Kokkos::parallel_for("load_from_ComplexMatrix",
+                             MatrixRangePolicy<Exec>(exec, 0, _dim * _dim),
+                             [&](std::uint64_t idx) {
+                                 const std::uint64_t r = idx >> n_qubits;
+                                 const std::uint64_t c = idx & mask;
+                                 const auto& v = other(r, c);
+                                 dst(r, c) = ComplexType(static_cast<FloatType>(v.real()),
+                                                         static_cast<FloatType>(v.imag()));
+                             });
+        // Complete the reads from the borrowed matrix before returning.
+        exec.fence();
+    };
+    if constexpr (std::is_same_v<typename ExecutionSpaceType::memory_space, Kokkos::HostSpace>) {
+        convert(_raw, ExecutionSpaceType{});
+    } else {
+        Kokkos::View<ComplexType**, Kokkos::LayoutRight, Kokkos::HostSpace> staging(
+            Kokkos::ViewAllocateWithoutInitializing("load_staging"), _dim, _dim);
+        convert(staging, Kokkos::DefaultHostExecutionSpace{});
+        Kokkos::deep_copy(_raw, staging);
     }
-    Kokkos::deep_copy(_raw, host_view);
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -156,11 +182,11 @@ void DensityMatrix<Prec, Space>::load(const StateVector<Prec, Space>& other) {
     this->_is_hermitian = true;
     Kokkos::parallel_for(
         "load_from_StateVector",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
-                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
-            {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) {
-            _raw(i, j) = other._raw(i) * internal::conj(other._raw(j));
+        MatrixRangePolicy<ExecutionSpaceType>(0, _dim * _dim),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) {
+            const std::uint64_t r = idx >> _n_qubits;
+            const std::uint64_t c = idx & (_dim - 1);
+            _raw(r, c) = other._raw(r) * internal::conj(other._raw(c));
         });
 }
 
@@ -186,12 +212,15 @@ template <Precision Prec, ExecutionSpace Space>
 template <Precision Prec, ExecutionSpace Space>
 void DensityMatrix<Prec, Space>::set_zero_state() {
     this->_is_hermitian = true;
+    // Assign first-touch writes to the same threads as flat row-major CPU gate kernels.
     Kokkos::parallel_for(
         "set_zero_state",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
-                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
-            {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) { _raw(i, j) = (i == 0 && j == 0); });
+        MatrixRangePolicy<ExecutionSpaceType>(0, _dim * _dim),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) {
+            const std::uint64_t r = idx >> _n_qubits;
+            const std::uint64_t c = idx & (_dim - 1);
+            _raw(r, c) = (r == 0 && c == 0);
+        });
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -209,11 +238,11 @@ void DensityMatrix<Prec, Space>::set_computational_basis(std::uint64_t basis) {
     this->_is_hermitian = true;
     Kokkos::parallel_for(
         "set_computational_basis",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
-                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
-            {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) {
-            _raw(i, j) = (i == basis && j == basis);
+        MatrixRangePolicy<ExecutionSpaceType>(0, _dim * _dim),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) {
+            const std::uint64_t r = idx >> _n_qubits;
+            const std::uint64_t c = idx & (_dim - 1);
+            _raw(r, c) = (r == basis && c == basis);
         });
 }
 
@@ -298,10 +327,12 @@ void DensityMatrix<Prec, Space>::normalize() {
     const ComplexType trace(value);
     Kokkos::parallel_for(
         "normalize",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
-                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
-            {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) { _raw(i, j) /= trace; });
+        MatrixRangePolicy<ExecutionSpaceType>(0, _dim * _dim),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) {
+            const std::uint64_t r = idx >> _n_qubits;
+            const std::uint64_t c = idx & (_dim - 1);
+            _raw(r, c) /= trace;
+        });
 }
 
 template <Precision Prec, ExecutionSpace Space>
@@ -315,11 +346,11 @@ double DensityMatrix<Prec, Space>::get_purity() const {
     Accum purity{0.0f};
     Kokkos::parallel_reduce(
         "get_purity",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
-                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
-            {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j, Accum& tmp) {
-            tmp += static_cast<Accum>(internal::squared_norm(_raw(i, j)));
+        MatrixRangePolicy<ExecutionSpaceType>(0, _dim * _dim),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx, Accum& tmp) {
+            const std::uint64_t r = idx >> _n_qubits;
+            const std::uint64_t c = idx & (_dim - 1);
+            tmp += static_cast<Accum>(internal::squared_norm(_raw(r, c)));
         },
         purity);
     return static_cast<double>(purity);
@@ -448,14 +479,14 @@ void DensityMatrix<Prec, Space>::add_density_matrix_with_coef(StdComplex coef,
     if (!other._is_hermitian || coef.imag() != 0) {
         this->_is_hermitian = false;
     }
-    const ComplexType c(coef);
+    const ComplexType weight(coef);
     Kokkos::parallel_for(
         "add_density_matrix_with_coef",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
-                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
-            {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) {
-            _raw(i, j) += c * other._raw(i, j);
+        MatrixRangePolicy<ExecutionSpaceType>(0, _dim * _dim),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) {
+            const std::uint64_t r = idx >> _n_qubits;
+            const std::uint64_t c = idx & (_dim - 1);
+            _raw(r, c) += weight * other._raw(r, c);
         });
 }
 
@@ -464,13 +495,15 @@ void DensityMatrix<Prec, Space>::multiply_coef(StdComplex coef) {
     if (coef.imag() != 0) {
         this->_is_hermitian = false;
     }
-    const ComplexType c(coef);
+    const ComplexType weight(coef);
     Kokkos::parallel_for(
         "multiply_coef",
-        Kokkos::MDRangePolicy<internal::SpaceType<Space>,
-                              Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
-            {0, 0}, {this->_dim, this->_dim}),
-        KOKKOS_CLASS_LAMBDA(std::uint64_t i, std::uint64_t j) { _raw(i, j) *= c; });
+        MatrixRangePolicy<ExecutionSpaceType>(0, _dim * _dim),
+        KOKKOS_CLASS_LAMBDA(std::uint64_t idx) {
+            const std::uint64_t r = idx >> _n_qubits;
+            const std::uint64_t c = idx & (_dim - 1);
+            _raw(r, c) *= weight;
+        });
 }
 
 template <Precision Prec, ExecutionSpace Space>

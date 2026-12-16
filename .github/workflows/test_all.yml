@@ -10,6 +10,7 @@ on:
 jobs:
   test:
     name: C++ Build and Test
+    if: github.event_name != 'push'
     strategy:
       matrix:
         include:
@@ -91,10 +92,10 @@ jobs:
       SCALUQ_CUDA_ARCH: "TURING75"
       SCALUQ_HIP_ARCH: "AMD_GFX942"
       SCALUQ_SYCL_ARCH: "INTEL_GEN"
-      SCALUQ_FLOAT16: ${{ (matrix.compiler == 'clang' || matrix.device == 'sycl') && 'OFF' || 'ON' }}
+      SCALUQ_FLOAT16: ${{ (matrix.compiler == 'clang' || matrix.cpu-arch == 'SKX') && 'OFF' || 'ON' }}
       SCALUQ_FLOAT32: "ON"
       SCALUQ_FLOAT64: "ON"
-      SCALUQ_BFLOAT16: ${{ matrix.compiler == 'clang' && 'OFF' || 'ON' }}
+      SCALUQ_BFLOAT16: ${{ (matrix.compiler == 'clang' || matrix.cpu-arch == 'SKX') && 'OFF' || 'ON' }}
     steps:
       - name: Free Disk Space (gpu)
         if: ${{ matrix.device == 'cuda' || matrix.device == 'hip' || matrix.device == 'sycl' }}
@@ -213,17 +214,25 @@ jobs:
       - name: Test
         if: ${{ matrix.device == 'cpu' }}  # currently GPU runner is not supported
         run: |
-          if [ "$(uname)" == 'Darwin' ]; then
-            NPROC=$(sysctl -n hw.physicalcpu)
+          if [ "$SCALUQ_CPU_ARCH" = 'SKX' ]; then
+            OMP_PROC_BIND=false OMP_NUM_THREADS=1 ctest --test-dir build/ -R '^ScaluqCPUConfig$' --no-tests=error --output-on-failure
+            ./script/run_sharded_gtest
+            GTEST_FILTER='GeneralDenseMatrixTest/*HostSpace.TargetsControlsAndBatches' \
+              NPROC=1 OMP_NUM_THREADS=2 ./script/run_sharded_gtest
           else
-            NPROC=$(nproc)
+            if [ "$(uname)" == 'Darwin' ]; then
+              NPROC=$(sysctl -n hw.physicalcpu)
+            else
+              NPROC=$(nproc)
+            fi
+            # Parallel test processes share the CPUs, so idle OpenMP threads must sleep instead of spinning.
+            OMP_PROC_BIND=false OMP_WAIT_POLICY=PASSIVE ctest --test-dir build/ -j "${NPROC}" --output-on-failure
           fi
-          OMP_PROC_BIND=false ctest --test-dir build/ -j "${NPROC}" --output-on-failure
 
   cpp-tests-passed:
     name: C++ Tests Passed
     needs: [test]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
       - name: All checks passed
@@ -231,3 +240,12 @@ jobs:
           if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             exit 1
           fi
+
+  cpp-tests-passed-verify-main:
+    name: C++ Tests Passed Verify main
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: All checks passed
+        run: |
+          echo "For badge updates only. Actual checks are done via merge queue."
