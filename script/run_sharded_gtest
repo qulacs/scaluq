@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Give each shard a process group so cleanup can also stop emulator children.
+set -m
+
+# Usage: script/run_sharded_gtest [test-binary]
+# Linux-only (relies on nproc and GNU timeout).
+# NPROC defaults to the available CPU count. SHARD_TIMEOUT defaults to 1500s.
+# The emulator uses CMake list syntax.
+test_binary=${1:-./build/tests/scaluq_test}
+# GNU nproc honors OMP_NUM_THREADS, which here means threads per shard.
+shard_count=${NPROC:-$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)}
+shard_timeout=${SHARD_TIMEOUT:-1500s}
+if [[ ! "$shard_count" =~ ^[1-9][0-9]*$ ]]; then
+    echo "NPROC must be a positive integer: $shard_count" >&2
+    exit 2
+fi
+
+IFS=';' read -r -a emulator <<< "${CMAKE_CROSSCOMPILING_EMULATOR:-}"
+export OMP_PROC_BIND=false
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+export GTEST_TOTAL_SHARDS=$shard_count
+export GTEST_COLOR=no
+
+log_dir=$(mktemp -d)
+cleanup_dump_logs=1
+# The EXIT trap calls this function.
+# shellcheck disable=SC2317,SC2329
+cleanup() {
+    local pid
+    local log_file
+    for pid in $(jobs -p); do
+        kill -TERM -- "-$pid" 2>/dev/null || true
+    done
+    wait || true
+    if ((cleanup_dump_logs != 0)); then
+        for log_file in "$log_dir"/*.log; do
+            if [[ -s "$log_file" ]]; then
+                printf '\n--- %s ---\n' "$(basename "$log_file")" >&2
+                cat -- "$log_file" >&2
+            fi
+        done
+    fi
+    rm -rf -- "$log_dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+printf 'Running %s GTest shards with OMP_NUM_THREADS=%s\n' "$shard_count" "$OMP_NUM_THREADS"
+pids=()
+for ((index = 0; index < shard_count; ++index)); do
+    GTEST_SHARD_INDEX=$index GTEST_SHARD_STATUS_FILE="$log_dir/$index.status" \
+        timeout --kill-after=30s "$shard_timeout" "${emulator[@]}" "$test_binary" >"$log_dir/$index.log" 2>&1 &
+    pids+=("$!")
+done
+
+result=0
+for index in "${!pids[@]}"; do
+    if wait "${pids[index]}"; then
+        if [[ -f "$log_dir/$index.status" ]]; then
+            continue
+        fi
+        status=1
+        printf 'Shard %s did not acknowledge GTest sharding\n' "$index" >&2
+    else
+        status=$?
+    fi
+    printf '\nShard %s failed (exit %s)\n' "$index" "$status" >&2
+    cat -- "$log_dir/$index.log" >&2
+    result=$status
+done
+cleanup_dump_logs=0
+
+if ((result == 0)); then
+    total=0
+    printf '\n%5s %6s %9s\n' Shard Tests Time
+    for index in "${!pids[@]}"; do
+        read -r tests ms < <(sed -nE \
+            's/^\[==========\] ([0-9]+) tests? from .* ran\. \(([0-9]+) ms total\)$/\1 \2/p' \
+            "$log_dir/$index.log") || { tests=0; ms=0; }
+        printf '%5d %6d %7d.%d s\n' "$index" "$tests" "$((ms / 1000))" "$((ms % 1000 / 100))"
+        total=$((total + tests))
+    done
+    if ((total == 0)); then
+        printf 'No GoogleTest cases ran across %s shards\n' "$shard_count" >&2
+        exit 1
+    fi
+
+    # "<ms> <suite>/<type>.<test>" for every passed test.
+    sed -nE 's/^\[       OK \] (.*) \(([0-9]+) ms\)$/\2 \1/p' "$log_dir"/*.log | sort -rn >"$log_dir/times"
+    printf '\nSuites by total test time:\n'
+    awk '{ split($2, name, "[/.]"); ms[name[1]] += $1; tests[name[1]]++ }
+         END { for (suite in ms) printf "%9.1f s %5d  %s\n", ms[suite] / 1000, tests[suite], suite }' \
+        "$log_dir/times" | sort -rn
+    printf '\nSlowest tests:\n'
+    awk 'NR <= 10 { printf "%9.1f s  %s\n", $1 / 1000, $2 }' "$log_dir/times"
+    printf '\nAll shards passed (%d tests run in %d s)\n' "$total" "$SECONDS"
+fi
+exit "$result"
