@@ -369,6 +369,21 @@ void ecr_gate(std::uint64_t physical_target_mask,
                                       C(0),
                                       C(s),
                                       C(0)};
+#ifdef SCALUQ_SYCL_ACPP
+    if constexpr (Space == ExecutionSpace::Default) {
+        Matrix4x4<Prec> matrix;
+        const bool exchange = physical_control_mask > physical_target_mask;
+        const auto basis = [exchange](int i) { return exchange ? ((i & 1) << 1) | (i >> 1) : i; };
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j) matrix[i][j] = ecr[basis(i) * 4 + basis(j)];
+        two_target_dense_matrix_gate(physical_target_mask | physical_control_mask,
+                                     control_mask,
+                                     control_value_mask,
+                                     matrix,
+                                     dm);
+        return;
+    }
+#endif
     using Op = DmUnitaryBlockOp<Prec, Space, 4, DmConstantMatrix<Prec, 4>>;
     dm_for_each_block<Space>("ecr_gate_dm",
                              dm.n_qubits(),

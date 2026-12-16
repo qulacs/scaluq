@@ -188,6 +188,31 @@ TYPED_TEST(OperatorBatchedTest, Copy) {
     EXPECT_EQ(op_batched.to_string(), op_batched_copy.to_string());
 }
 
+TYPED_TEST(OperatorBatchedTest, ScaleByBatchCoefficients) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    using Pauli = PauliOperator<Prec>;
+    const std::vector<std::vector<Pauli>> rows{
+        {Pauli("X 0", 1.), Pauli("Y 0", 2.)}, {}, {Pauli("Z 0", 4.)}};
+    const std::vector<StdComplex> factors{{3., 1.}, {5., 0.}, {7., -1.}};
+    OperatorBatched<Prec, Space> original(rows);
+    auto scaled = original * factors;
+
+    for (std::size_t batch = 0; batch < rows.size(); ++batch) {
+        const auto original_terms = original.get_operator_at(batch).get_terms();
+        const auto scaled_terms = scaled.get_operator_at(batch).get_terms();
+        ASSERT_EQ(original_terms.size(), rows[batch].size());
+        ASSERT_EQ(scaled_terms.size(), rows[batch].size());
+        for (std::size_t term = 0; term < rows[batch].size(); ++term) {
+            EXPECT_EQ(original_terms[term].coef(), rows[batch][term].coef());
+            EXPECT_EQ(scaled_terms[term].coef(), rows[batch][term].coef() * factors[batch]);
+        }
+    }
+
+    original *= factors;
+    EXPECT_EQ(original.to_string(), scaled.to_string());
+}
+
 TYPED_TEST(OperatorBatchedTest, SpaceConversionCreatesIndependentCopy) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
@@ -288,6 +313,23 @@ TYPED_TEST(OperatorBatchedTest, Apply) {
             ASSERT_NEAR(amp_batched[i].imag(), amp_single[i].imag(), eps<Prec>);
         }
     }
+}
+
+TYPED_TEST(OperatorBatchedTest, ApplyMixedPaulis) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    using Pauli = PauliOperator<Prec>;
+
+    OperatorBatched<Prec, Space> ops(std::vector<std::vector<Pauli>>{
+        {Pauli("X 0", 2.), Pauli("Z 0", 3.), Pauli("Y 1", 4.), Pauli("X 0 Z 1", 0.5)},
+        {}});
+    StateVector<Prec, Space> state(2);
+    state.set_computational_basis(1);
+
+    const auto results = ops.get_applied_states(state, 1);
+    EXPECT_EQ(results.get_state_vector_at(0).get_amplitudes(),
+              (std::vector<StdComplex>{{2.5, 0}, {-3, 0}, {0, 0}, {0, 4}}));
+    EXPECT_EQ(results.get_state_vector_at(1).get_amplitudes(), std::vector<StdComplex>(4));
 }
 
 TYPED_TEST(OperatorBatchedTest, Json) {

@@ -113,12 +113,21 @@ inline void resize_and_check_control_values(const std::vector<std::uint64_t>& co
     }
 }
 
+// AdaptiveCpp's Metal target supports FP32 reductions on the device.
+template <ExecutionSpace Space>
+using DeviceReductionFloat =
+#if defined(SCALUQ_NO_DEVICE_DOUBLE)
+    std::conditional_t<Space == ExecutionSpace::Default, float, double>;
+#else
+    double;
+#endif
+
 template <Precision Prec, ExecutionSpace Space>
 using SingleStateReductionFloat =
 #if defined(SCALUQ_USE_CUDA) && defined(SCALUQ_CUDA_F32_FAST_REDUCTIONS)
     std::conditional_t<Prec == Precision::F32 && Space == ExecutionSpace::Default, float, double>;
 #else
-    double;
+    DeviceReductionFloat<Space>;
 #endif
 
 template <typename Accum, Precision Prec>
@@ -266,6 +275,21 @@ constexpr double get_epsilon() {
         return 1e-12;
     else
         static_assert(internal::lazy_false_v<internal::Float<Prec>>, "unknown Precision");
+}
+
+/**
+ * Copies a device view of complex values to the host and widens each element to StdComplex.
+ * Kernels write results in the working precision so that no double is needed on the device.
+ */
+template <class ViewType>
+std::vector<StdComplex> complex_view_to_std_vector(const ViewType& view) {
+    auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), view);
+    std::vector<StdComplex> out(host.extent(0));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        out[i] =
+            StdComplex(static_cast<double>(host(i).real()), static_cast<double>(host(i).imag()));
+    }
+    return out;
 }
 
 }  // namespace internal

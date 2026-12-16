@@ -126,20 +126,31 @@ endif(SCALUQ_USE_HIP)
 if(SCALUQ_USE_SYCL)
     set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON CACHE BOOL "Disable PCH to avoid icpx offload bundler error")
     set(Kokkos_ENABLE_SYCL ON CACHE BOOL "Enable Kokkos SYCL backend")
+    if(SCALUQ_SYCL_ACPP)
+        # Experimental: AdaptiveCpp (acpp) instead of Intel oneAPI, e.g. for Apple Metal
+        set(Kokkos_IMPL_SYCL_ACPP ON CACHE BOOL "Kokkos SYCL backend built with AdaptiveCpp")
+        set(Kokkos_ENABLE_ONEDPL OFF CACHE BOOL "oneDPL is not available with AdaptiveCpp")
+    endif()
     if(DEFINED SCALUQ_SYCL_ARCH)
         set(Kokkos_ARCH_${SCALUQ_SYCL_ARCH} ON)
     endif(DEFINED SCALUQ_SYCL_ARCH)
 endif(SCALUQ_USE_SYCL)
 
 ### Fetch dependencies ###
-# Kokkos
-FetchContent_Declare(
-    kokkos
-    GIT_REPOSITORY https://github.com/kokkos/kokkos
-    GIT_TAG d9397f95a04a0334d327647e64ab7f1882ca0664 # 5.2.0
-)
-FetchContent_MakeAvailable(kokkos)
-set_property(TARGET kokkoscore PROPERTY POSITION_INDEPENDENT_CODE ON)
+option(SCALUQ_USE_INSTALLED_KOKKOS "Use an independently installed Kokkos package" OFF)
+if(SCALUQ_USE_INSTALLED_KOKKOS)
+    find_package(Kokkos CONFIG REQUIRED)
+    set(EIGEN_BUILD_CMAKE_PACKAGE ON)
+    set(JSON_Install ON)
+else()
+    FetchContent_Declare(
+        kokkos
+        GIT_REPOSITORY https://github.com/kokkos/kokkos
+        GIT_TAG d9397f95a04a0334d327647e64ab7f1882ca0664 # 5.2.0
+    )
+    FetchContent_MakeAvailable(kokkos)
+    set_property(TARGET kokkoscore PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
 
 # Eigen
 FetchContent_Declare(
@@ -314,8 +325,13 @@ endif()
 
 if(SCALUQ_USE_SYCL)
     target_compile_definitions(scaluq_base PUBLIC SCALUQ_USE_SYCL)
-    target_compile_options(scaluq_base PUBLIC -fsycl)
-    target_link_options(scaluq_base PUBLIC -fsycl)
+    if(SCALUQ_SYCL_ACPP)
+        # Apple GPUs (AdaptiveCpp Metal backend) cannot run double in kernels
+        target_compile_definitions(scaluq_base PUBLIC SCALUQ_SYCL_ACPP SCALUQ_NO_DEVICE_DOUBLE)
+    else()
+        target_compile_options(scaluq_base PUBLIC -fsycl)
+        target_link_options(scaluq_base PUBLIC -fsycl)
+    endif()
 endif()
 
 if(SCALUQ_USE_DEVICE)

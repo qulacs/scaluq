@@ -87,9 +87,10 @@ DEFINE_MEASUREMENT_GATE_UPDATE(ExecutionSpace::Default)
 #endif  // SCALUQ_USE_DEVICE
 #undef DEFINE_MEASUREMENT_GATE_UPDATE
 
+template <typename Accum>
 struct MeasurementWeights {
-    double zero = 0.;
-    double one = 0.;
+    Accum zero = 0;
+    Accum one = 0;
 
     KOKKOS_INLINE_FUNCTION void operator+=(const MeasurementWeights& other) {
         zero += other.zero;
@@ -98,22 +99,23 @@ struct MeasurementWeights {
 };
 
 template <Precision Prec, ExecutionSpace Space>
-MeasurementWeights measurement_weights(const DensityMatrix<Prec, Space>& dm,
-                                       std::uint64_t target_mask) {
+MeasurementWeights<double> measurement_weights(const DensityMatrix<Prec, Space>& dm,
+                                               std::uint64_t target_mask) {
     const auto raw = dm._raw;
-    MeasurementWeights weights;
+    using Accum = DeviceReductionFloat<Space>;
+    MeasurementWeights<Accum> weights;
     Kokkos::parallel_reduce(
         "density_matrix_measurement_weights",
         Kokkos::RangePolicy<SpaceType<Space>>(0, dm.dim()),
-        KOKKOS_LAMBDA(std::uint64_t i, MeasurementWeights & local) {
-            const double weight = static_cast<double>(raw(i, i).real());
+        KOKKOS_LAMBDA(std::uint64_t i, MeasurementWeights<Accum>& local) {
+            const Accum weight = static_cast<Accum>(raw(i, i).real());
             if (i & target_mask)
                 local.one += weight;
             else
                 local.zero += weight;
         },
         weights);
-    return weights;
+    return {static_cast<double>(weights.zero), static_cast<double>(weights.one)};
 }
 
 #define DEFINE_MEASUREMENT_GATE_DM_UPDATE(Space)                                             \

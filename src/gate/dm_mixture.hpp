@@ -90,6 +90,10 @@ void apply_mixture_kraus(const std::vector<DmMixtureTerm>& terms,
 template <Precision Prec, ExecutionSpace Space>
 bool apply_mixture_superoperator(const std::vector<DmMixtureTerm>& terms,
                                  DensityMatrix<Prec, Space>& dm) {
+#ifdef SCALUQ_SYCL_ACPP
+    // The generic mixture keeps its state in views supported by the Metal backend.
+    if constexpr (Space == ExecutionSpace::Default) return false;
+#endif
     std::uint64_t operand_mask = 0;
     for (const auto& t : terms) operand_mask |= t.target_mask | t.control_mask;
     const int k = std::popcount(operand_mask);
