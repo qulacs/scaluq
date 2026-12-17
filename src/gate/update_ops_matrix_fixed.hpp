@@ -36,11 +36,12 @@ struct FixedMatrixKernel {
     static constexpr std::size_t outer_bits = std::countr_zero(packets);
     using Masks = Kokkos::Array<std::uint64_t, 1 + outer_bits>;
 
-    // Fold from the base so packets can reuse partially computed indices.
-    template <std::size_t I, std::size_t... J>
-    KOKKOS_FORCEINLINE_FUNCTION static std::uint64_t packet_basis(
-        std::uint64_t base, [[maybe_unused]] const Masks& masks, std::index_sequence<J...>) {
-        return (base | ... | ((I & (1ULL << J)) ? masks[J + 1] : 0ULL));
+    // Target bits are clear in the base index and stay within one contiguous state row.
+    template <std::size_t I, Precision P, std::size_t... J>
+    KOKKOS_FORCEINLINE_FUNCTION static Complex<P>* packet_ptr(Complex<P>* base,
+                                                              [[maybe_unused]] const Masks& masks,
+                                                              std::index_sequence<J...>) {
+        return (base + ... + ((I & (1ULL << J)) ? masks[J + 1] : 0ULL));
     }
 
     // With no lane targets the loaded packets already are the full row input.
@@ -60,14 +61,15 @@ struct FixedMatrixKernel {
                                                   const Prepared& prepared,
                                                   std::index_sequence<I...>) {
         using OuterBits = std::make_index_sequence<outer_bits>;
-        const Kokkos::Array<std::uint64_t, packets> basis{
-            packet_basis<I>(base, masks, OuterBits{})...};
+        // Resolve the batch stride once and reuse each address for its load and store.
+        auto* first = &state.at_unsafe(base);
+        const Kokkos::Array<Complex<State::prec>*, packets> ptrs{
+            packet_ptr<I>(first, masks, OuterBits{})...};
         // Load all inputs before the first in-place store. Each packet supplies
         // step columns, paired with the lane-selected coefficients of one row.
-        const Kokkos::Array<Packet, packets> input{
-            Packet::load_aligned(&state.at_unsafe(basis[I]))...};
+        const Kokkos::Array<Packet, packets> input{Packet::load_aligned(ptrs[I])...};
         const auto& values = columns(input, std::make_index_sequence<n>{});
-        (prepared.template dot<I * step>(values).store_aligned(&state.at_unsafe(basis[I])), ...);
+        (prepared.template dot<I * step>(values).store_aligned(ptrs[I]), ...);
     }
 
     template <UpdatableStateVector State>

@@ -38,6 +38,7 @@ public:
     };
 
     class Coef {
+        friend class Complex;
         FloatType _real, _imag;
 
         KOKKOS_INLINE_FUNCTION Coef(FloatType real, FloatType imag) : _real(real), _imag(imag) {}
@@ -133,6 +134,27 @@ public:
                                                     const auto& d) {
         return b.fma(v[1], a * v[0]) + d.fma(v[3], c * v[2]);
     }
+    // Split general rows as in the SIMD kernel. This keeps the real and imaginary
+    // components together for vectorization and avoids out-of-line Coef::fma calls
+    // in GCC's unrolled 8x8 kernel. Keep half-precision products in their original order.
+    KOKKOS_FORCEINLINE_FUNCTION static Complex dot_row(const Kokkos::Array<Complex, 8>& v,
+                                                       const Coef& a,
+                                                       const Coef& b,
+                                                       const Coef& c,
+                                                       const Coef& d,
+                                                       const Coef& e,
+                                                       const Coef& f,
+                                                       const Coef& g,
+                                                       const Coef& h)
+        requires(Prec == Precision::F64 || Prec == Precision::F32)
+    {
+        const auto re = ((a._real * v[0] + b._real * v[1]) + (c._real * v[2] + d._real * v[3])) +
+                        ((e._real * v[4] + f._real * v[5]) + (g._real * v[6] + h._real * v[7]));
+        const auto im = ((a._imag * v[0] + b._imag * v[1]) + (c._imag * v[2] + d._imag * v[3])) +
+                        ((e._imag * v[4] + f._imag * v[5]) + (g._imag * v[6] + h._imag * v[7]));
+        return Complex(re.real() - im.imag(), re.imag() + im.real());
+    }
+
     KOKKOS_FORCEINLINE_FUNCTION static auto dot_row(const Kokkos::Array<Complex, 8>& v,
                                                     const auto& a,
                                                     const auto& b,
