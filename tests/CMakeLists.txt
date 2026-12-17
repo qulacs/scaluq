@@ -31,4 +31,5 @@ target_include_directories(scaluq_test PRIVATE ${eigen_SOURCE_DIR})
 gtest_discover_tests(scaluq_test
     DISCOVERY_MODE PRE_TEST
     DISCOVERY_TIMEOUT 120
+    PROPERTIES LABELS gtest
 )

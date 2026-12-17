@@ -214,8 +214,9 @@ jobs:
       - name: Test
         if: ${{ matrix.device == 'cpu' }}  # currently GPU runner is not supported
         run: |
+          # run_sharded_gtest covers the GoogleTest cases, so CTest runs only the remaining tests.
+          OMP_PROC_BIND=false OMP_NUM_THREADS=1 ctest --test-dir build/ -LE '^gtest$' --no-tests=error --output-on-failure
           if [ "$SCALUQ_CPU_ARCH" = 'SKX' ]; then
-            OMP_PROC_BIND=false OMP_NUM_THREADS=1 ctest --test-dir build/ -R '^ScaluqCPUConfig$' --no-tests=error --output-on-failure
             ./script/run_sharded_gtest
             GTEST_FILTER='GeneralDenseMatrixTest/*HostSpace.TargetsControlsAndBatches' \
               NPROC=1 OMP_NUM_THREADS=2 ./script/run_sharded_gtest
@@ -225,8 +226,9 @@ jobs:
             else
               NPROC=$(nproc)
             fi
-            # Parallel test processes share the CPUs, so idle OpenMP threads must sleep instead of spinning.
-            OMP_PROC_BIND=false OMP_WAIT_POLICY=PASSIVE ctest --test-dir build/ -j "${NPROC}" --output-on-failure
+            export NPROC
+            # Parallel shards share the CPUs, so idle OpenMP threads must sleep instead of spinning.
+            OMP_NUM_THREADS="$NPROC" OMP_WAIT_POLICY=PASSIVE ./script/run_sharded_gtest
           fi
 
   cpp-tests-passed:
