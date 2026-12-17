@@ -239,8 +239,8 @@ void print_row(GateKind gate,
                const Case& bench_case,
                const char* path,
                const Quartiles& baseline_q,
-               const Quartiles& simd_q,
-               double simd_diff) {
+               const Quartiles& packet_q,
+               double packet_diff) {
     std::cout << "| " << std::left << std::setw(2) << gate_name(gate) << " | " << std::setw(22)
               << coef_pattern(gate) << " | " << std::setw(18) << bench_case.name << " | "
               << std::right << std::setw(2) << bench_case.target << " | " << std::setw(9)
@@ -251,14 +251,15 @@ void print_row(GateKind gate,
     }
     std::cout << std::setw(13) << baseline_q.median << " | ";
     if (show_quartiles) {
-        std::cout << std::setw(12) << baseline_q.q3 << " | " << std::setw(10) << simd_q.q1 << " | ";
+        std::cout << std::setw(12) << baseline_q.q3 << " | " << std::setw(12) << packet_q.q1
+                  << " | ";
     }
-    std::cout << std::setw(11) << simd_q.median << " | ";
+    std::cout << std::setw(13) << packet_q.median << " | ";
     if (show_quartiles) {
-        std::cout << std::setw(10) << simd_q.q3 << " | ";
+        std::cout << std::setw(12) << packet_q.q3 << " | ";
     }
-    std::cout << std::setw(8) << baseline_q.median / simd_q.median << " | " << std::scientific
-              << std::setw(11) << simd_diff << std::defaultfloat << " |\n";
+    std::cout << std::setw(8) << baseline_q.median / packet_q.median << " | " << std::scientific
+              << std::setw(11) << packet_diff << std::defaultfloat << " |\n";
 }
 
 // One when the gate kernels have no SIMD implementation for State.
@@ -293,19 +294,19 @@ void run_case(GateKind gate,
     }
 
     State baseline_state = initial.copy();
-    State simd_state = initial.copy();
+    State packet_state = initial.copy();
 
     baseline_one_target_dense_matrix<Prec>(
         target_mask, control_mask, control_value_mask, internal_matrix, baseline_state);
     scaluq::internal::fixed_dense_matrix_gate(
-        target_mask, control_mask, control_value_mask, internal_matrix, simd_state);
+        target_mask, control_mask, control_value_mask, internal_matrix, packet_state);
     Kokkos::fence();
 
     const auto baseline_amplitudes = baseline_state.get_amplitudes();
-    const double simd_diff = max_abs_diff(baseline_amplitudes, simd_state.get_amplitudes());
+    const double packet_diff = max_abs_diff(baseline_amplitudes, packet_state.get_amplitudes());
 
     baseline_state.load(initial);
-    simd_state.load(initial);
+    packet_state.load(initial);
 
     auto baseline_samples = measure(
         [&]() {
@@ -313,17 +314,17 @@ void run_case(GateKind gate,
                 target_mask, control_mask, control_value_mask, internal_matrix, baseline_state);
         },
         iterations);
-    auto simd_samples = measure(
+    auto packet_samples = measure(
         [&]() {
             scaluq::internal::fixed_dense_matrix_gate(
-                target_mask, control_mask, control_value_mask, internal_matrix, simd_state);
+                target_mask, control_mask, control_value_mask, internal_matrix, packet_state);
         },
         iterations);
 
     const auto baseline_q = quartiles(std::move(baseline_samples));
-    const auto simd_q = quartiles(std::move(simd_samples));
+    const auto packet_q = quartiles(std::move(packet_samples));
 
-    print_row(gate, bench_case, path, baseline_q, simd_q, simd_diff);
+    print_row(gate, bench_case, path, baseline_q, packet_q, packet_diff);
 }
 
 void print_table_header() {
@@ -334,11 +335,11 @@ void print_table_header() {
     }
     std::cout << "scalar med ns | ";
     if (show_quartiles) {
-        std::cout << "scalar q3 ns | simd q1 ns | ";
+        std::cout << "scalar q3 ns | packet q1 ns | ";
     }
-    std::cout << "simd med ns | ";
+    std::cout << "packet med ns | ";
     if (show_quartiles) {
-        std::cout << "simd q3 ns | ";
+        std::cout << "packet q3 ns | ";
     }
     std::cout << "speedup | max diff    |\n";
 
@@ -349,11 +350,11 @@ void print_table_header() {
     }
     std::cout << "---:          | ";
     if (show_quartiles) {
-        std::cout << "---:         | ---:       | ";
+        std::cout << "---:         | ---:         | ";
     }
-    std::cout << "---:        | ";
+    std::cout << "---:          | ";
     if (show_quartiles) {
-        std::cout << "---:       | ";
+        std::cout << "---:         | ";
     }
     std::cout << "---:    | ---:        |\n";
 }

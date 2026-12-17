@@ -1,11 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <bit>
 #include <scaluq/operator/pauli_operator.hpp>
 #include <scaluq/state/density_matrix.hpp>
 #include <scaluq/state/state_vector.hpp>
 #include <scaluq/state/state_vector_batched.hpp>
 #include <scaluq/types.hpp>
+#include <type_traits>
 
 #include "../util/simd_complex.hpp"
 
@@ -33,6 +35,40 @@ template <typename State>
     requires supports_gate_simd<State>
 inline bool can_use_gate_simd(std::uint64_t skip_mask, const State& state) {
     return can_use_gate_simd_for<SimdComplex<State::prec>>(skip_mask, state);
+}
+
+template <typename Packet, UpdatableStateVector State, typename Op>
+void parallel_for_gate_packets(const char* label,
+                               const State& state,
+                               std::uint64_t skip_mask,
+                               std::uint64_t control_value_mask,
+                               Op op) {
+    using ExecSpace = SpaceType<State::space>;
+    using Policy = Kokkos::RangePolicy<ExecSpace>;
+    constexpr auto lanes = Packet::complex_lanes;
+    static_assert(std::has_single_bit(lanes));
+    const auto total = (state.flat_dim() >> std::popcount(skip_mask)) / lanes;
+    const auto first = KOKKOS_LAMBDA(std::uint64_t g) {
+        const auto basis = insert_zero_at_mask_positions(g * lanes, skip_mask) | control_value_mask;
+        return &state.at_unsafe(basis);
+    };
+
+    if constexpr (std::is_same_v<typename ExecSpace::memory_space, Kokkos::HostSpace>) {
+        // Below the lowest skipped bit, packets share one expansion and row lookup.
+        // The power-of-two cap divides longer spans, so tiles never enter row padding.
+        constexpr std::uint64_t max_packets = 16;
+        const auto span = skip_mask ? skip_mask & -skip_mask : state.dim();
+        const auto packets = std::min<std::uint64_t>(span / lanes, max_packets);
+        if (packets > 1 && total / packets >= 8ULL * ExecSpace().concurrency()) {
+            Kokkos::parallel_for(label, Policy(0, total / packets), [=](std::uint64_t g) {
+                auto* p = first(g * packets);
+                for (std::uint64_t i = 0; i < packets; ++i, p += lanes) op(p);
+            });
+            return;
+        }
+    }
+    // Keep adjacent packets on adjacent device threads and small host loops parallel.
+    Kokkos::parallel_for(label, Policy(0, total), KOKKOS_LAMBDA(std::uint64_t g) { op(first(g)); });
 }
 
 template <CoefKind Kind = CoefKind::General, UpdatableStateVector State>

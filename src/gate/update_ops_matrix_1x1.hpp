@@ -7,20 +7,16 @@ void zero_target_dense_matrix_gate_packet(std::uint64_t control_mask,
                                           std::uint64_t control_value_mask,
                                           Complex<State::prec> matrix,
                                           State& state) {
-    constexpr std::size_t complex_lanes = Packet::complex_lanes;
     using Coef = CoefFor<Packet, Kind>;
     const auto coef = Coef::splat(matrix);
 
-    const std::uint64_t flat_span = state.flat_dim() >> std::popcount(control_mask);
-    Kokkos::parallel_for(
+    parallel_for_gate_packets<Packet>(
         "zero_target_dense_matrix_gate_packet",
-        Kokkos::RangePolicy<SpaceType<State::space>>(0, flat_span / complex_lanes),
-        KOKKOS_LAMBDA(std::uint64_t g) {
-            const std::uint64_t compressed_base = g * complex_lanes;
-            const std::uint64_t basis =
-                insert_zero_at_mask_positions(compressed_base, control_mask) | control_value_mask;
-            const auto value = Packet::load_aligned(&state.at_unsafe(basis));
-            (coef * value).store_aligned(&state.at_unsafe(basis));
+        state,
+        control_mask,
+        control_value_mask,
+        KOKKOS_LAMBDA(Complex<State::prec> * p) {
+            (coef * Packet::load_aligned(p)).store_aligned(p);
         });
 }
 
