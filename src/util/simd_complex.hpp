@@ -133,6 +133,24 @@ public:
         Coef(const Simd& real, const Simd& imag) : _real(real), _imag(imag) {}
 
     public:
+        // A full packet of distinct coefficients can be loaded as complex pairs.
+        // Widen once before duplicating the components to avoid spilling scalar
+        // conversions and broadcast temporaries on AVX2.
+        static Coef from_lanes(const auto&... values)
+            requires(std::is_same_v<Scalar, float> && sizeof...(values) == complex_lanes)
+        {
+            using Pair = std::conditional_t<sizeof(Storage) == 2, std::uint32_t, std::uint64_t>;
+            const hn::Repartition<Pair, StorageTag> d;
+            const std::array pairs{std::bit_cast<Pair>(values)...};
+            const auto raw = hn::BitCast(StorageTag{}, hn::LoadU(d, pairs.data()));
+            const auto v = [&] {
+                if constexpr (std::is_same_v<Scalar, Storage>)
+                    return raw;
+                else
+                    return hn::PromoteTo(Tag{}, raw);
+            }();
+            return Coef(hn::DupEven(v), hn::DupOdd(v));
+        }
         static Coef splat(const Complex<P>& coef) {
             return Coef(broadcast(convert(coef.real())), broadcast(convert(coef.imag())));
         }
@@ -288,15 +306,11 @@ private:
 public:
     class DotAcc {
         Dot<true, true> _sum;
-        explicit DotAcc(Dot<true, true> sum) : _sum(sum) {}
 
     public:
         DotAcc() : _sum{hn::Zero(Tag{}), hn::Zero(Tag{})} {}
 
         void fma(const Coef& coef, const SimdComplex& value) { _sum = _sum.add(coef, value._data); }
-        DotAcc operator+(const DotAcc& rhs) const {
-            return DotAcc({hn::Add(_sum.re, rhs._sum.re), hn::Add(_sum.im, rhs._sum.im)});
-        }
         SimdComplex finish() const { return _sum.finish(); }
     };
 

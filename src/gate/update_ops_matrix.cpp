@@ -35,9 +35,41 @@ HWY_INLINE auto dense_coef(const MatrixType& matrix,
     } else {
         // Lane targets occupy the low matrix-index bits in ascending qubit order.
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return Coef::template select_complex_lane_bits<Bits...>(
-                {matrix(r + I, c + (I ^ Xor))...});
+            if constexpr (requires { Coef::from_lanes(matrix(r + I, c)...); })
+                return Coef::from_lanes(matrix(r + I, c + (I ^ Xor))...);
+            else
+                return Coef::template select_complex_lane_bits<Bits...>(
+                    {matrix(r + I, c + (I ^ Xor))...});
         }(std::make_index_sequence<1ULL << sizeof...(Bits)>{});
+    }
+}
+
+// Each coefficient feeds both state blocks. Two rows by two blocks keep eight
+// independent real/imaginary accumulators live on AVX2, with room for shuffles.
+template <typename Simd, std::size_t Rows, std::size_t Blocks, std::size_t... Bits>
+HWY_INLINE void dense_dot(typename Simd::DotAcc (&sums)[Rows][Blocks],
+                          const auto* input,
+                          const auto& matrix,
+                          std::uint64_t r,
+                          std::uint64_t outer_dim,
+                          std::index_sequence<Bits...> bits) {
+    constexpr auto lanes = Simd::complex_lanes;
+    constexpr std::size_t K = 1ULL << sizeof...(Bits);
+    for (std::uint64_t c = 0; c < outer_dim; ++c) {
+        dense_for<K>([&]<std::size_t Xor>() {
+            dense_for<Rows>([&]<std::size_t Row>() {
+                const auto coef =
+                    dense_coef<typename Simd::Coef, Xor>(matrix, (r + Row) * K, c * K, bits);
+                dense_for<Blocks>([&]<std::size_t b>() {
+                    auto value = Simd::load_aligned(input + (c * Blocks + b) * lanes);
+                    if constexpr (Xor != 0) {
+                        constexpr auto mask = dense_lane_xor<Xor, Bits...>();
+                        value = value.template permute_complex_lanes_xor<mask>();
+                    }
+                    sums[Row][b].fma(coef, value);
+                });
+            });
+        });
     }
 }
 
@@ -53,11 +85,6 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
     using Policy = Kokkos::TeamPolicy<ExecSpace>;
     constexpr auto lanes = Simd::complex_lanes;
     constexpr std::uint64_t lane_targets = (0ULL | ... | (1ULL << Bits));
-    constexpr std::size_t K = 1ULL << sizeof...(Bits);
-    // Two split sums per row leave registers for coefficient selection on AVX2.
-    constexpr std::size_t streams = 2;
-    // outer_dim is a power of two. The single-row fallback also covers a lone column.
-    constexpr std::size_t unroll = K == 1 && RowBlock > 1 ? 2 : 1;
     const auto outer_targets = target_mask ^ lane_targets;
     const auto skip_mask = outer_targets | control_mask;
     const auto outer_dim = 1ULL << std::popcount(outer_targets);
@@ -71,60 +98,60 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
     const auto blocks = (state.flat_dim() >> std::popcount(skip_mask)) / lanes;
     if (blocks == 0) return;
     const auto outer_mask = ~outer_targets & (state.dim() - 1);
-    const int team_size = blocks == 1 ? ExecSpace().concurrency() : 1;
+    const auto teams = (blocks + 1) / 2;
+    const int team_size = teams == 1 ? ExecSpace().concurrency() : 1;
     // Kokkos scratch views only guarantee eight-byte alignment by default.
     constexpr auto alignment = sizeof(Complex<State::prec>) * lanes;
-    const auto scratch_bytes = alignment * outer_dim;
+    const auto scratch_bytes = alignment * outer_dim * (blocks == 1 ? 1 : 2);
     const int scratch_level =
         scratch_bytes + alignment <= static_cast<std::size_t>(Policy::scratch_size_max(0)) ? 0 : 1;
     const auto policy =
-        Policy(blocks, team_size)
+        Policy(teams, team_size)
             .set_scratch_size(scratch_level, Kokkos::PerTeam(scratch_bytes + alignment));
     Kokkos::parallel_for(
         "multi_dense_matrix_gate_simd",
         policy,
         KOKKOS_LAMBDA(const typename Policy::member_type& team) {
-            const auto basis =
-                insert_zero_at_mask_positions(team.league_rank() * lanes, skip_mask) |
-                control_value_mask;
             auto* input = static_cast<Complex<State::prec>*>(
                 team.team_scratch(scratch_level).get_shmem_aligned(scratch_bytes, alignment));
-            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, outer_dim), [&](std::uint64_t c) {
-                const auto index = basis | insert_zero_at_mask_positions(c, outer_mask);
-                Simd::load_aligned(&state.at_unsafe(index)).store_aligned(input + c * lanes);
-            });
-            team.team_barrier();
-            Kokkos::parallel_for(
-                Kokkos::TeamThreadRange(team, outer_dim / RowBlock), [&](std::uint64_t row_block) {
-                    typename Simd::DotAcc sums[RowBlock][streams];
-                    const auto r = row_block * RowBlock;
-                    for (std::uint64_t c = 0; c < outer_dim; c += unroll) {
-                        dense_for<unroll>([&]<std::size_t Col>() {
-                            const auto v = Simd::load_aligned(input + (c + Col) * lanes);
-                            dense_for<K>([&]<std::size_t Xor>() {
-                                auto value = v;
-                                if constexpr (Xor != 0) {
-                                    constexpr auto mask = dense_lane_xor<Xor, Bits...>();
-                                    value = v.template permute_complex_lanes_xor<mask>();
-                                }
-                                // Group adjacent XORs so their partial sums have short lifetimes.
-                                constexpr auto stream = K == 1 ? Col : Xor * streams / K;
-                                dense_for<RowBlock>([&]<std::size_t Row>() {
-                                    const auto coef = dense_coef<typename Simd::Coef, Xor>(
-                                        matrix, (r + Row) * K, (c + Col) * K, bits);
-                                    sums[Row][stream].fma(coef, value);
-                                });
-                            });
+            const auto first = 2ULL * team.league_rank();
+            auto run = [&]<std::size_t B>() {
+                // Blocks are adjacent in scratch even when target or control
+                // bits split them in the state vector.
+                std::uint64_t basis[B];
+                dense_for<B>([&]<std::size_t b>() {
+                    basis[b] = insert_zero_at_mask_positions((first + b) * lanes, skip_mask) |
+                               control_value_mask;
+                });
+                Kokkos::parallel_for(
+                    Kokkos::TeamThreadRange(team, outer_dim), [&](std::uint64_t c) {
+                        const auto offset = insert_zero_at_mask_positions(c, outer_mask);
+                        dense_for<B>([&]<std::size_t b>() {
+                            Simd::load_aligned(&state.at_unsafe(basis[b] | offset))
+                                .store_aligned(input + (c * B + b) * lanes);
                         });
-                    }
+                    });
+                team.team_barrier();
+                const auto rows = Kokkos::TeamThreadRange(team, outer_dim / RowBlock);
+                Kokkos::parallel_for(rows, [&](std::uint64_t row_block) {
+                    typename Simd::DotAcc sums[RowBlock][B];
+                    const auto r = row_block * RowBlock;
+                    dense_dot<Simd>(sums, input, matrix, r, outer_dim, bits);
                     dense_for<RowBlock>([&]<std::size_t Row>() {
-                        const auto index =
-                            basis | insert_zero_at_mask_positions(r + Row, outer_mask);
-                        auto* dst = &state.at_unsafe(index);
-                        const auto& a = sums[Row];
-                        (a[0] + a[1]).finish().store_aligned(dst);
+                        const auto offset = insert_zero_at_mask_positions(r + Row, outer_mask);
+                        dense_for<B>([&]<std::size_t b>() {
+                            sums[Row][b].finish().store_aligned(
+                                &state.at_unsafe(basis[b] | offset));
+                        });
                     });
                 });
+            };
+            // A single block or the last block of an odd batch needs no padding.
+            if (first + 1 < blocks) {
+                run.template operator()<2>();
+            } else {
+                run.template operator()<1>();
+            }
             team.team_barrier();
         });
 }

@@ -148,7 +148,8 @@ TYPED_TEST(GeneralDenseMatrixTest, BatchedCancellationAcrossLaneLayouts) {
                                           Case{1, control, 0},
                                           Case{1, control, control},
                                           Case{1, 0, 0},
-                                          Case{2, control, control}}) {
+                                          Case{2, control, control},
+                                          Case{3, control, control}}) {
             std::vector<std::vector<StdComplex>> input(batch, std::vector<StdComplex>(2 * control));
             for (unsigned b = 0; b < batch; ++b)
                 for (std::size_t i = 0; i < input[b].size(); ++i)
