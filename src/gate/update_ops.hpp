@@ -85,7 +85,7 @@ void three_target_dense_matrix_gate(std::uint64_t target_mask,
                                     std::uint64_t control_mask,
                                     std::uint64_t control_value_mask,
                                     const Matrix8x8<State::prec>& matrix,
-                                  State& state);
+                                    State& state);
 
 template <UpdatableStateVector State>
 void multi_dense_matrix_gate(std::uint64_t target_mask,

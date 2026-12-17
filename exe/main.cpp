@@ -324,7 +324,8 @@ void run_case(GateKind gate,
 }
 
 void print_table_header() {
-    std::cout << "| gate | coef pattern          | case               | target | controls  | path              | ";
+    std::cout << "| gate | coef pattern          | case               | target | controls  | path  "
+                 "            | ";
     if (show_quartiles) {
         std::cout << "scalar q1 ns | ";
     }
@@ -338,7 +339,8 @@ void print_table_header() {
     }
     std::cout << "speedup | max diff    |\n";
 
-    std::cout << "| ---  | ---                   | ---                | ---:   | ---       | ---               | ";
+    std::cout << "| ---  | ---                   | ---                | ---:   | ---       | ---   "
+                 "            | ";
     if (show_quartiles) {
         std::cout << "---:         | ";
     }
@@ -365,15 +367,17 @@ void run_precision(std::uint64_t n_qubits, const std::vector<Case>& cases, const
     print_table_header();
     const std::vector<GateKind> gates =
         include_extra_gates
-            ? std::vector<GateKind>{
-                  GateKind::X, GateKind::Y, GateKind::H, GateKind::RX, GateKind::U3}
+            ? std::vector<GateKind>{GateKind::X,
+                                    GateKind::Y,
+                                    GateKind::H,
+                                    GateKind::RX,
+                                    GateKind::U3}
             : std::vector<GateKind>{GateKind::X, GateKind::Y, GateKind::H, GateKind::RX};
     for (const auto gate : gates) {
         for (const auto& bench_case : cases) {
             run_case<Prec>(gate, bench_case, initial, measure_iterations);
         }
     }
-
 }
 }  // namespace
 
@@ -400,15 +404,13 @@ int main(int argc, char** argv) {
     scaluq::initialize();
     {
         std::cout << "n_qubits=" << min_qubits << ".." << max_qubits
-                  << " warmup=" << warmup_iterations
-                  << " samples=" << measure_iterations
+                  << " warmup=" << warmup_iterations << " samples=" << measure_iterations
                   << " gates=" << (include_extra_gates ? "X,Y,H,RX,U3" : "X,Y,H,RX")
                   << " quartiles=" << (show_quartiles ? "on" : "off") << "\n";
         for (std::uint64_t n_qubits = min_qubits; n_qubits <= max_qubits; ++n_qubits) {
             std::vector<Case> cases{{"target-0 in-lane", 0, {}, {}}};
             for (std::uint64_t target = 4; target < n_qubits; target += 4) {
-                cases.push_back(
-                    {"target-" + std::to_string(target) + " indexed", target, {}, {}});
+                cases.push_back({"target-" + std::to_string(target) + " indexed", target, {}, {}});
             }
             if (n_qubits > 4) {
                 cases.push_back({"target-0 control-4", 0, {4}, {1}});
