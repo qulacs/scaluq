@@ -6,7 +6,8 @@
 #include <cstdlib>
 int main(int argc,char**argv){
   setvbuf(stdout,nullptr,_IONBF,0); int T = argc>1? atoi(argv[1]) : -1;
-  sycl::queue q{sycl::gpu_selector_v};
+  // Each timed AXPY reads the previous launch's USM output.
+  sycl::queue q{sycl::gpu_selector_v, sycl::property::queue::in_order{}};
   std::printf("device: %s\n", q.get_device().get_info<sycl::info::device::name>().c_str());
   const std::uint64_t n = 1ull<<24;
   float* x = sycl::malloc_device<float>(n,q); float* y = sycl::malloc_device<float>(n,q);
