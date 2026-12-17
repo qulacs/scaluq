@@ -7,17 +7,7 @@ namespace scaluq::internal {
 // row from the corresponding target bits of each complex lane.
 // Prepare coefficients before parallel_for to reuse them across state blocks.
 
-// clang-format off
-template <CoefKind M00, CoefKind M01, CoefKind M02, CoefKind M03, CoefKind M04, CoefKind M05, CoefKind M06, CoefKind M07,
-          CoefKind M10, CoefKind M11, CoefKind M12, CoefKind M13, CoefKind M14, CoefKind M15, CoefKind M16, CoefKind M17,
-          CoefKind M20, CoefKind M21, CoefKind M22, CoefKind M23, CoefKind M24, CoefKind M25, CoefKind M26, CoefKind M27,
-          CoefKind M30, CoefKind M31, CoefKind M32, CoefKind M33, CoefKind M34, CoefKind M35, CoefKind M36, CoefKind M37,
-          CoefKind M40, CoefKind M41, CoefKind M42, CoefKind M43, CoefKind M44, CoefKind M45, CoefKind M46, CoefKind M47,
-          CoefKind M50, CoefKind M51, CoefKind M52, CoefKind M53, CoefKind M54, CoefKind M55, CoefKind M56, CoefKind M57,
-          CoefKind M60, CoefKind M61, CoefKind M62, CoefKind M63, CoefKind M64, CoefKind M65, CoefKind M66, CoefKind M67,
-          CoefKind M70, CoefKind M71, CoefKind M72, CoefKind M73, CoefKind M74, CoefKind M75, CoefKind M76, CoefKind M77,
-          typename Packet, UpdatableStateVector State>
-// clang-format on
+template <typename Rows, typename Packet, UpdatableStateVector State>
 void three_target_dense_matrix_gate_high(std::uint64_t target_mask,
                                          std::uint64_t control_mask,
                                          std::uint64_t control_value_mask,
@@ -30,70 +20,14 @@ void three_target_dense_matrix_gate_high(std::uint64_t target_mask,
     const std::uint64_t target2 = outer_target_mask ^ target0 ^ target1;
     const std::uint64_t skip_mask = outer_target_mask | control_mask;
 
-    const auto m00 = CoefFor<Packet, M00>::splat(matrix[0][0]);
-    const auto m01 = CoefFor<Packet, M01>::splat(matrix[0][1]);
-    const auto m02 = CoefFor<Packet, M02>::splat(matrix[0][2]);
-    const auto m03 = CoefFor<Packet, M03>::splat(matrix[0][3]);
-    const auto m04 = CoefFor<Packet, M04>::splat(matrix[0][4]);
-    const auto m05 = CoefFor<Packet, M05>::splat(matrix[0][5]);
-    const auto m06 = CoefFor<Packet, M06>::splat(matrix[0][6]);
-    const auto m07 = CoefFor<Packet, M07>::splat(matrix[0][7]);
-    const auto m10 = CoefFor<Packet, M10>::splat(matrix[1][0]);
-    const auto m11 = CoefFor<Packet, M11>::splat(matrix[1][1]);
-    const auto m12 = CoefFor<Packet, M12>::splat(matrix[1][2]);
-    const auto m13 = CoefFor<Packet, M13>::splat(matrix[1][3]);
-    const auto m14 = CoefFor<Packet, M14>::splat(matrix[1][4]);
-    const auto m15 = CoefFor<Packet, M15>::splat(matrix[1][5]);
-    const auto m16 = CoefFor<Packet, M16>::splat(matrix[1][6]);
-    const auto m17 = CoefFor<Packet, M17>::splat(matrix[1][7]);
-    const auto m20 = CoefFor<Packet, M20>::splat(matrix[2][0]);
-    const auto m21 = CoefFor<Packet, M21>::splat(matrix[2][1]);
-    const auto m22 = CoefFor<Packet, M22>::splat(matrix[2][2]);
-    const auto m23 = CoefFor<Packet, M23>::splat(matrix[2][3]);
-    const auto m24 = CoefFor<Packet, M24>::splat(matrix[2][4]);
-    const auto m25 = CoefFor<Packet, M25>::splat(matrix[2][5]);
-    const auto m26 = CoefFor<Packet, M26>::splat(matrix[2][6]);
-    const auto m27 = CoefFor<Packet, M27>::splat(matrix[2][7]);
-    const auto m30 = CoefFor<Packet, M30>::splat(matrix[3][0]);
-    const auto m31 = CoefFor<Packet, M31>::splat(matrix[3][1]);
-    const auto m32 = CoefFor<Packet, M32>::splat(matrix[3][2]);
-    const auto m33 = CoefFor<Packet, M33>::splat(matrix[3][3]);
-    const auto m34 = CoefFor<Packet, M34>::splat(matrix[3][4]);
-    const auto m35 = CoefFor<Packet, M35>::splat(matrix[3][5]);
-    const auto m36 = CoefFor<Packet, M36>::splat(matrix[3][6]);
-    const auto m37 = CoefFor<Packet, M37>::splat(matrix[3][7]);
-    const auto m40 = CoefFor<Packet, M40>::splat(matrix[4][0]);
-    const auto m41 = CoefFor<Packet, M41>::splat(matrix[4][1]);
-    const auto m42 = CoefFor<Packet, M42>::splat(matrix[4][2]);
-    const auto m43 = CoefFor<Packet, M43>::splat(matrix[4][3]);
-    const auto m44 = CoefFor<Packet, M44>::splat(matrix[4][4]);
-    const auto m45 = CoefFor<Packet, M45>::splat(matrix[4][5]);
-    const auto m46 = CoefFor<Packet, M46>::splat(matrix[4][6]);
-    const auto m47 = CoefFor<Packet, M47>::splat(matrix[4][7]);
-    const auto m50 = CoefFor<Packet, M50>::splat(matrix[5][0]);
-    const auto m51 = CoefFor<Packet, M51>::splat(matrix[5][1]);
-    const auto m52 = CoefFor<Packet, M52>::splat(matrix[5][2]);
-    const auto m53 = CoefFor<Packet, M53>::splat(matrix[5][3]);
-    const auto m54 = CoefFor<Packet, M54>::splat(matrix[5][4]);
-    const auto m55 = CoefFor<Packet, M55>::splat(matrix[5][5]);
-    const auto m56 = CoefFor<Packet, M56>::splat(matrix[5][6]);
-    const auto m57 = CoefFor<Packet, M57>::splat(matrix[5][7]);
-    const auto m60 = CoefFor<Packet, M60>::splat(matrix[6][0]);
-    const auto m61 = CoefFor<Packet, M61>::splat(matrix[6][1]);
-    const auto m62 = CoefFor<Packet, M62>::splat(matrix[6][2]);
-    const auto m63 = CoefFor<Packet, M63>::splat(matrix[6][3]);
-    const auto m64 = CoefFor<Packet, M64>::splat(matrix[6][4]);
-    const auto m65 = CoefFor<Packet, M65>::splat(matrix[6][5]);
-    const auto m66 = CoefFor<Packet, M66>::splat(matrix[6][6]);
-    const auto m67 = CoefFor<Packet, M67>::splat(matrix[6][7]);
-    const auto m70 = CoefFor<Packet, M70>::splat(matrix[7][0]);
-    const auto m71 = CoefFor<Packet, M71>::splat(matrix[7][1]);
-    const auto m72 = CoefFor<Packet, M72>::splat(matrix[7][2]);
-    const auto m73 = CoefFor<Packet, M73>::splat(matrix[7][3]);
-    const auto m74 = CoefFor<Packet, M74>::splat(matrix[7][4]);
-    const auto m75 = CoefFor<Packet, M75>::splat(matrix[7][5]);
-    const auto m76 = CoefFor<Packet, M76>::splat(matrix[7][6]);
-    const auto m77 = CoefFor<Packet, M77>::splat(matrix[7][7]);
+    const auto row0 = Rows::template make<Packet, 0>(matrix);
+    const auto row1 = Rows::template make<Packet, 1>(matrix);
+    const auto row2 = Rows::template make<Packet, 2>(matrix);
+    const auto row3 = Rows::template make<Packet, 3>(matrix);
+    const auto row4 = Rows::template make<Packet, 4>(matrix);
+    const auto row5 = Rows::template make<Packet, 5>(matrix);
+    const auto row6 = Rows::template make<Packet, 6>(matrix);
+    const auto row7 = Rows::template make<Packet, 7>(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     Kokkos::parallel_for(
@@ -117,44 +51,19 @@ void three_target_dense_matrix_gate_high(std::uint64_t target_mask,
             const auto v5 = Packet::load_aligned(&state.at_unsafe(basis5));
             const auto v6 = Packet::load_aligned(&state.at_unsafe(basis6));
             const auto v7 = Packet::load_aligned(&state.at_unsafe(basis7));
-            ((m01.fma(v1, m00 * v0) + m03.fma(v3, m02 * v2)) +
-             (m05.fma(v5, m04 * v4) + m07.fma(v7, m06 * v6)))
-                .store_aligned(&state.at_unsafe(basis0));
-            ((m11.fma(v1, m10 * v0) + m13.fma(v3, m12 * v2)) +
-             (m15.fma(v5, m14 * v4) + m17.fma(v7, m16 * v6)))
-                .store_aligned(&state.at_unsafe(basis1));
-            ((m21.fma(v1, m20 * v0) + m23.fma(v3, m22 * v2)) +
-             (m25.fma(v5, m24 * v4) + m27.fma(v7, m26 * v6)))
-                .store_aligned(&state.at_unsafe(basis2));
-            ((m31.fma(v1, m30 * v0) + m33.fma(v3, m32 * v2)) +
-             (m35.fma(v5, m34 * v4) + m37.fma(v7, m36 * v6)))
-                .store_aligned(&state.at_unsafe(basis3));
-            ((m41.fma(v1, m40 * v0) + m43.fma(v3, m42 * v2)) +
-             (m45.fma(v5, m44 * v4) + m47.fma(v7, m46 * v6)))
-                .store_aligned(&state.at_unsafe(basis4));
-            ((m51.fma(v1, m50 * v0) + m53.fma(v3, m52 * v2)) +
-             (m55.fma(v5, m54 * v4) + m57.fma(v7, m56 * v6)))
-                .store_aligned(&state.at_unsafe(basis5));
-            ((m61.fma(v1, m60 * v0) + m63.fma(v3, m62 * v2)) +
-             (m65.fma(v5, m64 * v4) + m67.fma(v7, m66 * v6)))
-                .store_aligned(&state.at_unsafe(basis6));
-            ((m71.fma(v1, m70 * v0) + m73.fma(v3, m72 * v2)) +
-             (m75.fma(v5, m74 * v4) + m77.fma(v7, m76 * v6)))
-                .store_aligned(&state.at_unsafe(basis7));
+            const Kokkos::Array<Packet, 8> values{v0, v1, v2, v3, v4, v5, v6, v7};
+            row0.dot(values).store_aligned(&state.at_unsafe(basis0));
+            row1.dot(values).store_aligned(&state.at_unsafe(basis1));
+            row2.dot(values).store_aligned(&state.at_unsafe(basis2));
+            row3.dot(values).store_aligned(&state.at_unsafe(basis3));
+            row4.dot(values).store_aligned(&state.at_unsafe(basis4));
+            row5.dot(values).store_aligned(&state.at_unsafe(basis5));
+            row6.dot(values).store_aligned(&state.at_unsafe(basis6));
+            row7.dot(values).store_aligned(&state.at_unsafe(basis7));
         });
 }
 
-// clang-format off
-template <CoefKind M00, CoefKind M01, CoefKind M02, CoefKind M03, CoefKind M04, CoefKind M05, CoefKind M06, CoefKind M07,
-          CoefKind M10, CoefKind M11, CoefKind M12, CoefKind M13, CoefKind M14, CoefKind M15, CoefKind M16, CoefKind M17,
-          CoefKind M20, CoefKind M21, CoefKind M22, CoefKind M23, CoefKind M24, CoefKind M25, CoefKind M26, CoefKind M27,
-          CoefKind M30, CoefKind M31, CoefKind M32, CoefKind M33, CoefKind M34, CoefKind M35, CoefKind M36, CoefKind M37,
-          CoefKind M40, CoefKind M41, CoefKind M42, CoefKind M43, CoefKind M44, CoefKind M45, CoefKind M46, CoefKind M47,
-          CoefKind M50, CoefKind M51, CoefKind M52, CoefKind M53, CoefKind M54, CoefKind M55, CoefKind M56, CoefKind M57,
-          CoefKind M60, CoefKind M61, CoefKind M62, CoefKind M63, CoefKind M64, CoefKind M65, CoefKind M66, CoefKind M67,
-          CoefKind M70, CoefKind M71, CoefKind M72, CoefKind M73, CoefKind M74, CoefKind M75, CoefKind M76, CoefKind M77,
-          std::size_t TargetBit0, UpdatableStateVector State>
-// clang-format on
+template <typename Rows, std::size_t TargetBit0, UpdatableStateVector State>
 void three_target_dense_matrix_gate_simd_middle1(std::uint64_t target_mask,
                                                  std::uint64_t control_mask,
                                                  std::uint64_t control_value_mask,
@@ -168,70 +77,10 @@ void three_target_dense_matrix_gate_simd_middle1(std::uint64_t target_mask,
     const std::uint64_t target1 = outer_target_mask ^ target0;
     const std::uint64_t skip_mask = outer_target_mask | control_mask;
 
-    using C00 = CoefFor<SimdType, common_coef_kind(M00, M11)>;
-    const auto m00 = C00::template select_complex_lane_bit<TargetBit0>(matrix[0][0], matrix[1][1]);
-    using C01 = CoefFor<SimdType, common_coef_kind(M01, M10)>;
-    const auto m01 = C01::template select_complex_lane_bit<TargetBit0>(matrix[0][1], matrix[1][0]);
-    using C02 = CoefFor<SimdType, common_coef_kind(M02, M13)>;
-    const auto m02 = C02::template select_complex_lane_bit<TargetBit0>(matrix[0][2], matrix[1][3]);
-    using C03 = CoefFor<SimdType, common_coef_kind(M03, M12)>;
-    const auto m03 = C03::template select_complex_lane_bit<TargetBit0>(matrix[0][3], matrix[1][2]);
-    using C04 = CoefFor<SimdType, common_coef_kind(M04, M15)>;
-    const auto m04 = C04::template select_complex_lane_bit<TargetBit0>(matrix[0][4], matrix[1][5]);
-    using C05 = CoefFor<SimdType, common_coef_kind(M05, M14)>;
-    const auto m05 = C05::template select_complex_lane_bit<TargetBit0>(matrix[0][5], matrix[1][4]);
-    using C06 = CoefFor<SimdType, common_coef_kind(M06, M17)>;
-    const auto m06 = C06::template select_complex_lane_bit<TargetBit0>(matrix[0][6], matrix[1][7]);
-    using C07 = CoefFor<SimdType, common_coef_kind(M07, M16)>;
-    const auto m07 = C07::template select_complex_lane_bit<TargetBit0>(matrix[0][7], matrix[1][6]);
-    using C20 = CoefFor<SimdType, common_coef_kind(M20, M31)>;
-    const auto m20 = C20::template select_complex_lane_bit<TargetBit0>(matrix[2][0], matrix[3][1]);
-    using C21 = CoefFor<SimdType, common_coef_kind(M21, M30)>;
-    const auto m21 = C21::template select_complex_lane_bit<TargetBit0>(matrix[2][1], matrix[3][0]);
-    using C22 = CoefFor<SimdType, common_coef_kind(M22, M33)>;
-    const auto m22 = C22::template select_complex_lane_bit<TargetBit0>(matrix[2][2], matrix[3][3]);
-    using C23 = CoefFor<SimdType, common_coef_kind(M23, M32)>;
-    const auto m23 = C23::template select_complex_lane_bit<TargetBit0>(matrix[2][3], matrix[3][2]);
-    using C24 = CoefFor<SimdType, common_coef_kind(M24, M35)>;
-    const auto m24 = C24::template select_complex_lane_bit<TargetBit0>(matrix[2][4], matrix[3][5]);
-    using C25 = CoefFor<SimdType, common_coef_kind(M25, M34)>;
-    const auto m25 = C25::template select_complex_lane_bit<TargetBit0>(matrix[2][5], matrix[3][4]);
-    using C26 = CoefFor<SimdType, common_coef_kind(M26, M37)>;
-    const auto m26 = C26::template select_complex_lane_bit<TargetBit0>(matrix[2][6], matrix[3][7]);
-    using C27 = CoefFor<SimdType, common_coef_kind(M27, M36)>;
-    const auto m27 = C27::template select_complex_lane_bit<TargetBit0>(matrix[2][7], matrix[3][6]);
-    using C40 = CoefFor<SimdType, common_coef_kind(M40, M51)>;
-    const auto m40 = C40::template select_complex_lane_bit<TargetBit0>(matrix[4][0], matrix[5][1]);
-    using C41 = CoefFor<SimdType, common_coef_kind(M41, M50)>;
-    const auto m41 = C41::template select_complex_lane_bit<TargetBit0>(matrix[4][1], matrix[5][0]);
-    using C42 = CoefFor<SimdType, common_coef_kind(M42, M53)>;
-    const auto m42 = C42::template select_complex_lane_bit<TargetBit0>(matrix[4][2], matrix[5][3]);
-    using C43 = CoefFor<SimdType, common_coef_kind(M43, M52)>;
-    const auto m43 = C43::template select_complex_lane_bit<TargetBit0>(matrix[4][3], matrix[5][2]);
-    using C44 = CoefFor<SimdType, common_coef_kind(M44, M55)>;
-    const auto m44 = C44::template select_complex_lane_bit<TargetBit0>(matrix[4][4], matrix[5][5]);
-    using C45 = CoefFor<SimdType, common_coef_kind(M45, M54)>;
-    const auto m45 = C45::template select_complex_lane_bit<TargetBit0>(matrix[4][5], matrix[5][4]);
-    using C46 = CoefFor<SimdType, common_coef_kind(M46, M57)>;
-    const auto m46 = C46::template select_complex_lane_bit<TargetBit0>(matrix[4][6], matrix[5][7]);
-    using C47 = CoefFor<SimdType, common_coef_kind(M47, M56)>;
-    const auto m47 = C47::template select_complex_lane_bit<TargetBit0>(matrix[4][7], matrix[5][6]);
-    using C60 = CoefFor<SimdType, common_coef_kind(M60, M71)>;
-    const auto m60 = C60::template select_complex_lane_bit<TargetBit0>(matrix[6][0], matrix[7][1]);
-    using C61 = CoefFor<SimdType, common_coef_kind(M61, M70)>;
-    const auto m61 = C61::template select_complex_lane_bit<TargetBit0>(matrix[6][1], matrix[7][0]);
-    using C62 = CoefFor<SimdType, common_coef_kind(M62, M73)>;
-    const auto m62 = C62::template select_complex_lane_bit<TargetBit0>(matrix[6][2], matrix[7][3]);
-    using C63 = CoefFor<SimdType, common_coef_kind(M63, M72)>;
-    const auto m63 = C63::template select_complex_lane_bit<TargetBit0>(matrix[6][3], matrix[7][2]);
-    using C64 = CoefFor<SimdType, common_coef_kind(M64, M75)>;
-    const auto m64 = C64::template select_complex_lane_bit<TargetBit0>(matrix[6][4], matrix[7][5]);
-    using C65 = CoefFor<SimdType, common_coef_kind(M65, M74)>;
-    const auto m65 = C65::template select_complex_lane_bit<TargetBit0>(matrix[6][5], matrix[7][4]);
-    using C66 = CoefFor<SimdType, common_coef_kind(M66, M77)>;
-    const auto m66 = C66::template select_complex_lane_bit<TargetBit0>(matrix[6][6], matrix[7][7]);
-    using C67 = CoefFor<SimdType, common_coef_kind(M67, M76)>;
-    const auto m67 = C67::template select_complex_lane_bit<TargetBit0>(matrix[6][7], matrix[7][6]);
+    const auto row0 = Rows::template make<SimdType, 0, TargetBit0>(matrix);
+    const auto row2 = Rows::template make<SimdType, 2, TargetBit0>(matrix);
+    const auto row4 = Rows::template make<SimdType, 4, TargetBit0>(matrix);
+    const auto row6 = Rows::template make<SimdType, 6, TargetBit0>(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     Kokkos::parallel_for(
@@ -251,32 +100,15 @@ void three_target_dense_matrix_gate_simd_middle1(std::uint64_t target_mask,
             const auto v5 = v4.template permute_complex_lanes_xor<(1ULL << TargetBit0)>();
             const auto v6 = SimdType::load_aligned(&state.at_unsafe(basis6));
             const auto v7 = v6.template permute_complex_lanes_xor<(1ULL << TargetBit0)>();
-            ((m01.fma(v1, m00 * v0) + m03.fma(v3, m02 * v2)) +
-             (m05.fma(v5, m04 * v4) + m07.fma(v7, m06 * v6)))
-                .store_aligned(&state.at_unsafe(basis0));
-            ((m21.fma(v1, m20 * v0) + m23.fma(v3, m22 * v2)) +
-             (m25.fma(v5, m24 * v4) + m27.fma(v7, m26 * v6)))
-                .store_aligned(&state.at_unsafe(basis2));
-            ((m41.fma(v1, m40 * v0) + m43.fma(v3, m42 * v2)) +
-             (m45.fma(v5, m44 * v4) + m47.fma(v7, m46 * v6)))
-                .store_aligned(&state.at_unsafe(basis4));
-            ((m61.fma(v1, m60 * v0) + m63.fma(v3, m62 * v2)) +
-             (m65.fma(v5, m64 * v4) + m67.fma(v7, m66 * v6)))
-                .store_aligned(&state.at_unsafe(basis6));
+            const Kokkos::Array<SimdType, 8> values{v0, v1, v2, v3, v4, v5, v6, v7};
+            row0.dot(values).store_aligned(&state.at_unsafe(basis0));
+            row2.dot(values).store_aligned(&state.at_unsafe(basis2));
+            row4.dot(values).store_aligned(&state.at_unsafe(basis4));
+            row6.dot(values).store_aligned(&state.at_unsafe(basis6));
         });
 }
 
-// clang-format off
-template <CoefKind M00, CoefKind M01, CoefKind M02, CoefKind M03, CoefKind M04, CoefKind M05, CoefKind M06, CoefKind M07,
-          CoefKind M10, CoefKind M11, CoefKind M12, CoefKind M13, CoefKind M14, CoefKind M15, CoefKind M16, CoefKind M17,
-          CoefKind M20, CoefKind M21, CoefKind M22, CoefKind M23, CoefKind M24, CoefKind M25, CoefKind M26, CoefKind M27,
-          CoefKind M30, CoefKind M31, CoefKind M32, CoefKind M33, CoefKind M34, CoefKind M35, CoefKind M36, CoefKind M37,
-          CoefKind M40, CoefKind M41, CoefKind M42, CoefKind M43, CoefKind M44, CoefKind M45, CoefKind M46, CoefKind M47,
-          CoefKind M50, CoefKind M51, CoefKind M52, CoefKind M53, CoefKind M54, CoefKind M55, CoefKind M56, CoefKind M57,
-          CoefKind M60, CoefKind M61, CoefKind M62, CoefKind M63, CoefKind M64, CoefKind M65, CoefKind M66, CoefKind M67,
-          CoefKind M70, CoefKind M71, CoefKind M72, CoefKind M73, CoefKind M74, CoefKind M75, CoefKind M76, CoefKind M77,
-          std::size_t TargetBit0, std::size_t TargetBit1, UpdatableStateVector State>
-// clang-format on
+template <typename Rows, std::size_t TargetBit0, std::size_t TargetBit1, UpdatableStateVector State>
 void three_target_dense_matrix_gate_simd_middle2(std::uint64_t target_mask,
                                                  std::uint64_t control_mask,
                                                  std::uint64_t control_value_mask,
@@ -291,54 +123,8 @@ void three_target_dense_matrix_gate_simd_middle2(std::uint64_t target_mask,
     const std::uint64_t target0 = outer_target_mask;
     const std::uint64_t skip_mask = outer_target_mask | control_mask;
 
-    using C00 = CoefFor<SimdType, common_coef_kind(M00, M11, M22, M33)>;
-    const auto m00 = C00::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[0][0], matrix[1][1], matrix[2][2], matrix[3][3]);
-    using C01 = CoefFor<SimdType, common_coef_kind(M01, M10, M23, M32)>;
-    const auto m01 = C01::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[0][1], matrix[1][0], matrix[2][3], matrix[3][2]);
-    using C02 = CoefFor<SimdType, common_coef_kind(M02, M13, M20, M31)>;
-    const auto m02 = C02::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[0][2], matrix[1][3], matrix[2][0], matrix[3][1]);
-    using C03 = CoefFor<SimdType, common_coef_kind(M03, M12, M21, M30)>;
-    const auto m03 = C03::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[0][3], matrix[1][2], matrix[2][1], matrix[3][0]);
-    using C04 = CoefFor<SimdType, common_coef_kind(M04, M15, M26, M37)>;
-    const auto m04 = C04::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[0][4], matrix[1][5], matrix[2][6], matrix[3][7]);
-    using C05 = CoefFor<SimdType, common_coef_kind(M05, M14, M27, M36)>;
-    const auto m05 = C05::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[0][5], matrix[1][4], matrix[2][7], matrix[3][6]);
-    using C06 = CoefFor<SimdType, common_coef_kind(M06, M17, M24, M35)>;
-    const auto m06 = C06::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[0][6], matrix[1][7], matrix[2][4], matrix[3][5]);
-    using C07 = CoefFor<SimdType, common_coef_kind(M07, M16, M25, M34)>;
-    const auto m07 = C07::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[0][7], matrix[1][6], matrix[2][5], matrix[3][4]);
-    using C40 = CoefFor<SimdType, common_coef_kind(M40, M51, M62, M73)>;
-    const auto m40 = C40::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[4][0], matrix[5][1], matrix[6][2], matrix[7][3]);
-    using C41 = CoefFor<SimdType, common_coef_kind(M41, M50, M63, M72)>;
-    const auto m41 = C41::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[4][1], matrix[5][0], matrix[6][3], matrix[7][2]);
-    using C42 = CoefFor<SimdType, common_coef_kind(M42, M53, M60, M71)>;
-    const auto m42 = C42::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[4][2], matrix[5][3], matrix[6][0], matrix[7][1]);
-    using C43 = CoefFor<SimdType, common_coef_kind(M43, M52, M61, M70)>;
-    const auto m43 = C43::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[4][3], matrix[5][2], matrix[6][1], matrix[7][0]);
-    using C44 = CoefFor<SimdType, common_coef_kind(M44, M55, M66, M77)>;
-    const auto m44 = C44::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[4][4], matrix[5][5], matrix[6][6], matrix[7][7]);
-    using C45 = CoefFor<SimdType, common_coef_kind(M45, M54, M67, M76)>;
-    const auto m45 = C45::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[4][5], matrix[5][4], matrix[6][7], matrix[7][6]);
-    using C46 = CoefFor<SimdType, common_coef_kind(M46, M57, M64, M75)>;
-    const auto m46 = C46::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[4][6], matrix[5][7], matrix[6][4], matrix[7][5]);
-    using C47 = CoefFor<SimdType, common_coef_kind(M47, M56, M65, M74)>;
-    const auto m47 = C47::template select_complex_lane_bits<TargetBit0, TargetBit1>(
-        matrix[4][7], matrix[5][6], matrix[6][5], matrix[7][4]);
+    const auto row0 = Rows::template make<SimdType, 0, TargetBit0, TargetBit1>(matrix);
+    const auto row4 = Rows::template make<SimdType, 4, TargetBit0, TargetBit1>(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     Kokkos::parallel_for(
@@ -358,26 +144,17 @@ void three_target_dense_matrix_gate_simd_middle2(std::uint64_t target_mask,
             const auto v6 = v4.template permute_complex_lanes_xor<(1ULL << TargetBit1)>();
             const auto v7 = v4.template permute_complex_lanes_xor<(1ULL << TargetBit0) |
                                                                   (1ULL << TargetBit1)>();
-            ((m01.fma(v1, m00 * v0) + m03.fma(v3, m02 * v2)) +
-             (m05.fma(v5, m04 * v4) + m07.fma(v7, m06 * v6)))
-                .store_aligned(&state.at_unsafe(basis0));
-            ((m41.fma(v1, m40 * v0) + m43.fma(v3, m42 * v2)) +
-             (m45.fma(v5, m44 * v4) + m47.fma(v7, m46 * v6)))
-                .store_aligned(&state.at_unsafe(basis4));
+            const Kokkos::Array<SimdType, 8> values{v0, v1, v2, v3, v4, v5, v6, v7};
+            row0.dot(values).store_aligned(&state.at_unsafe(basis0));
+            row4.dot(values).store_aligned(&state.at_unsafe(basis4));
         });
 }
 
-// clang-format off
-template <CoefKind M00, CoefKind M01, CoefKind M02, CoefKind M03, CoefKind M04, CoefKind M05, CoefKind M06, CoefKind M07,
-          CoefKind M10, CoefKind M11, CoefKind M12, CoefKind M13, CoefKind M14, CoefKind M15, CoefKind M16, CoefKind M17,
-          CoefKind M20, CoefKind M21, CoefKind M22, CoefKind M23, CoefKind M24, CoefKind M25, CoefKind M26, CoefKind M27,
-          CoefKind M30, CoefKind M31, CoefKind M32, CoefKind M33, CoefKind M34, CoefKind M35, CoefKind M36, CoefKind M37,
-          CoefKind M40, CoefKind M41, CoefKind M42, CoefKind M43, CoefKind M44, CoefKind M45, CoefKind M46, CoefKind M47,
-          CoefKind M50, CoefKind M51, CoefKind M52, CoefKind M53, CoefKind M54, CoefKind M55, CoefKind M56, CoefKind M57,
-          CoefKind M60, CoefKind M61, CoefKind M62, CoefKind M63, CoefKind M64, CoefKind M65, CoefKind M66, CoefKind M67,
-          CoefKind M70, CoefKind M71, CoefKind M72, CoefKind M73, CoefKind M74, CoefKind M75, CoefKind M76, CoefKind M77,
-          std::size_t TargetBit0, std::size_t TargetBit1, std::size_t TargetBit2, UpdatableStateVector State>
-// clang-format on
+template <typename Rows,
+          std::size_t TargetBit0,
+          std::size_t TargetBit1,
+          std::size_t TargetBit2,
+          UpdatableStateVector State>
 void three_target_dense_matrix_gate_simd_low(std::uint64_t control_mask,
                                              std::uint64_t control_value_mask,
                                              const Matrix8x8<State::prec>& matrix,
@@ -388,86 +165,7 @@ void three_target_dense_matrix_gate_simd_low(std::uint64_t control_mask,
     static_assert((1ULL << TargetBit2) < complex_lanes);
     const std::uint64_t skip_mask = control_mask;
 
-    using C00 = CoefFor<SimdType, common_coef_kind(M00, M11, M22, M33, M44, M55, M66, M77)>;
-    const auto m00 =
-        C00::template select_complex_lane_bits<TargetBit0, TargetBit1, TargetBit2>(matrix[0][0],
-                                                                                   matrix[1][1],
-                                                                                   matrix[2][2],
-                                                                                   matrix[3][3],
-                                                                                   matrix[4][4],
-                                                                                   matrix[5][5],
-                                                                                   matrix[6][6],
-                                                                                   matrix[7][7]);
-    using C01 = CoefFor<SimdType, common_coef_kind(M01, M10, M23, M32, M45, M54, M67, M76)>;
-    const auto m01 =
-        C01::template select_complex_lane_bits<TargetBit0, TargetBit1, TargetBit2>(matrix[0][1],
-                                                                                   matrix[1][0],
-                                                                                   matrix[2][3],
-                                                                                   matrix[3][2],
-                                                                                   matrix[4][5],
-                                                                                   matrix[5][4],
-                                                                                   matrix[6][7],
-                                                                                   matrix[7][6]);
-    using C02 = CoefFor<SimdType, common_coef_kind(M02, M13, M20, M31, M46, M57, M64, M75)>;
-    const auto m02 =
-        C02::template select_complex_lane_bits<TargetBit0, TargetBit1, TargetBit2>(matrix[0][2],
-                                                                                   matrix[1][3],
-                                                                                   matrix[2][0],
-                                                                                   matrix[3][1],
-                                                                                   matrix[4][6],
-                                                                                   matrix[5][7],
-                                                                                   matrix[6][4],
-                                                                                   matrix[7][5]);
-    using C03 = CoefFor<SimdType, common_coef_kind(M03, M12, M21, M30, M47, M56, M65, M74)>;
-    const auto m03 =
-        C03::template select_complex_lane_bits<TargetBit0, TargetBit1, TargetBit2>(matrix[0][3],
-                                                                                   matrix[1][2],
-                                                                                   matrix[2][1],
-                                                                                   matrix[3][0],
-                                                                                   matrix[4][7],
-                                                                                   matrix[5][6],
-                                                                                   matrix[6][5],
-                                                                                   matrix[7][4]);
-    using C04 = CoefFor<SimdType, common_coef_kind(M04, M15, M26, M37, M40, M51, M62, M73)>;
-    const auto m04 =
-        C04::template select_complex_lane_bits<TargetBit0, TargetBit1, TargetBit2>(matrix[0][4],
-                                                                                   matrix[1][5],
-                                                                                   matrix[2][6],
-                                                                                   matrix[3][7],
-                                                                                   matrix[4][0],
-                                                                                   matrix[5][1],
-                                                                                   matrix[6][2],
-                                                                                   matrix[7][3]);
-    using C05 = CoefFor<SimdType, common_coef_kind(M05, M14, M27, M36, M41, M50, M63, M72)>;
-    const auto m05 =
-        C05::template select_complex_lane_bits<TargetBit0, TargetBit1, TargetBit2>(matrix[0][5],
-                                                                                   matrix[1][4],
-                                                                                   matrix[2][7],
-                                                                                   matrix[3][6],
-                                                                                   matrix[4][1],
-                                                                                   matrix[5][0],
-                                                                                   matrix[6][3],
-                                                                                   matrix[7][2]);
-    using C06 = CoefFor<SimdType, common_coef_kind(M06, M17, M24, M35, M42, M53, M60, M71)>;
-    const auto m06 =
-        C06::template select_complex_lane_bits<TargetBit0, TargetBit1, TargetBit2>(matrix[0][6],
-                                                                                   matrix[1][7],
-                                                                                   matrix[2][4],
-                                                                                   matrix[3][5],
-                                                                                   matrix[4][2],
-                                                                                   matrix[5][3],
-                                                                                   matrix[6][0],
-                                                                                   matrix[7][1]);
-    using C07 = CoefFor<SimdType, common_coef_kind(M07, M16, M25, M34, M43, M52, M61, M70)>;
-    const auto m07 =
-        C07::template select_complex_lane_bits<TargetBit0, TargetBit1, TargetBit2>(matrix[0][7],
-                                                                                   matrix[1][6],
-                                                                                   matrix[2][5],
-                                                                                   matrix[3][4],
-                                                                                   matrix[4][3],
-                                                                                   matrix[5][2],
-                                                                                   matrix[6][1],
-                                                                                   matrix[7][0]);
+    const auto row0 = Rows::template make<SimdType, 0, TargetBit0, TargetBit1, TargetBit2>(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     Kokkos::parallel_for(
@@ -489,9 +187,8 @@ void three_target_dense_matrix_gate_simd_low(std::uint64_t control_mask,
             const auto v7 =
                 v0.template permute_complex_lanes_xor<(1ULL << TargetBit0) | (1ULL << TargetBit1) |
                                                       (1ULL << TargetBit2)>();
-            ((m01.fma(v1, m00 * v0) + m03.fma(v3, m02 * v2)) +
-             (m05.fma(v5, m04 * v4) + m07.fma(v7, m06 * v6)))
-                .store_aligned(&state.at_unsafe(basis0));
+            const Kokkos::Array<SimdType, 8> values{v0, v1, v2, v3, v4, v5, v6, v7};
+            row0.dot(values).store_aligned(&state.at_unsafe(basis0));
         });
 }
 
@@ -511,140 +208,8 @@ void three_target_dense_matrix_gate(std::uint64_t target_mask,
                                     std::uint64_t control_value_mask,
                                     const Matrix8x8<State::prec>& matrix,
                                     State& state) {
-    if constexpr (supports_gate_simd<State>) {
-        constexpr std::size_t complex_lanes = SimdComplex<State::prec>::complex_lanes;
-        const std::uint64_t inlane_targets = target_mask & (complex_lanes - 1);
-        if (can_use_gate_simd(control_mask, state)) {
-            if (inlane_targets == 0b0) {
-                // clang-format off
-                three_target_dense_matrix_gate_high<
-                    M00, M01, M02, M03, M04, M05, M06, M07,
-                    M10, M11, M12, M13, M14, M15, M16, M17,
-                    M20, M21, M22, M23, M24, M25, M26, M27,
-                    M30, M31, M32, M33, M34, M35, M36, M37,
-                    M40, M41, M42, M43, M44, M45, M46, M47,
-                    M50, M51, M52, M53, M54, M55, M56, M57,
-                    M60, M61, M62, M63, M64, M65, M66, M67,
-                    M70, M71, M72, M73, M74, M75, M76, M77,
-                    SimdComplex<State::prec>>(target_mask, control_mask, control_value_mask, matrix, state);
-                // clang-format on
-                return;
-            }
-            if constexpr (complex_lanes > 1) {
-                if (inlane_targets == 0b1) {
-                    // clang-format off
-                    three_target_dense_matrix_gate_simd_middle1<
-                        M00, M01, M02, M03, M04, M05, M06, M07,
-                        M10, M11, M12, M13, M14, M15, M16, M17,
-                        M20, M21, M22, M23, M24, M25, M26, M27,
-                        M30, M31, M32, M33, M34, M35, M36, M37,
-                        M40, M41, M42, M43, M44, M45, M46, M47,
-                        M50, M51, M52, M53, M54, M55, M56, M57,
-                        M60, M61, M62, M63, M64, M65, M66, M67,
-                        M70, M71, M72, M73, M74, M75, M76, M77,
-                        0>(target_mask, control_mask, control_value_mask, matrix, state);
-                    // clang-format on
-                    return;
-                }
-            }
-            if constexpr (complex_lanes > 2) {
-                if (inlane_targets == 0b10) {
-                    // clang-format off
-                    three_target_dense_matrix_gate_simd_middle1<
-                        M00, M01, M02, M03, M04, M05, M06, M07,
-                        M10, M11, M12, M13, M14, M15, M16, M17,
-                        M20, M21, M22, M23, M24, M25, M26, M27,
-                        M30, M31, M32, M33, M34, M35, M36, M37,
-                        M40, M41, M42, M43, M44, M45, M46, M47,
-                        M50, M51, M52, M53, M54, M55, M56, M57,
-                        M60, M61, M62, M63, M64, M65, M66, M67,
-                        M70, M71, M72, M73, M74, M75, M76, M77,
-                        1>(target_mask, control_mask, control_value_mask, matrix, state);
-                    // clang-format on
-                    return;
-                }
-                if (inlane_targets == 0b11) {
-                    // clang-format off
-                    three_target_dense_matrix_gate_simd_middle2<
-                        M00, M01, M02, M03, M04, M05, M06, M07,
-                        M10, M11, M12, M13, M14, M15, M16, M17,
-                        M20, M21, M22, M23, M24, M25, M26, M27,
-                        M30, M31, M32, M33, M34, M35, M36, M37,
-                        M40, M41, M42, M43, M44, M45, M46, M47,
-                        M50, M51, M52, M53, M54, M55, M56, M57,
-                        M60, M61, M62, M63, M64, M65, M66, M67,
-                        M70, M71, M72, M73, M74, M75, M76, M77,
-                        0, 1>(target_mask, control_mask, control_value_mask, matrix, state);
-                    // clang-format on
-                    return;
-                }
-            }
-            if constexpr (complex_lanes > 4) {
-                if (inlane_targets == 0b100) {
-                    // clang-format off
-                    three_target_dense_matrix_gate_simd_middle1<
-                        M00, M01, M02, M03, M04, M05, M06, M07,
-                        M10, M11, M12, M13, M14, M15, M16, M17,
-                        M20, M21, M22, M23, M24, M25, M26, M27,
-                        M30, M31, M32, M33, M34, M35, M36, M37,
-                        M40, M41, M42, M43, M44, M45, M46, M47,
-                        M50, M51, M52, M53, M54, M55, M56, M57,
-                        M60, M61, M62, M63, M64, M65, M66, M67,
-                        M70, M71, M72, M73, M74, M75, M76, M77,
-                        2>(target_mask, control_mask, control_value_mask, matrix, state);
-                    // clang-format on
-                    return;
-                }
-                if (inlane_targets == 0b101) {
-                    // clang-format off
-                    three_target_dense_matrix_gate_simd_middle2<
-                        M00, M01, M02, M03, M04, M05, M06, M07,
-                        M10, M11, M12, M13, M14, M15, M16, M17,
-                        M20, M21, M22, M23, M24, M25, M26, M27,
-                        M30, M31, M32, M33, M34, M35, M36, M37,
-                        M40, M41, M42, M43, M44, M45, M46, M47,
-                        M50, M51, M52, M53, M54, M55, M56, M57,
-                        M60, M61, M62, M63, M64, M65, M66, M67,
-                        M70, M71, M72, M73, M74, M75, M76, M77,
-                        0, 2>(target_mask, control_mask, control_value_mask, matrix, state);
-                    // clang-format on
-                    return;
-                }
-                if (inlane_targets == 0b110) {
-                    // clang-format off
-                    three_target_dense_matrix_gate_simd_middle2<
-                        M00, M01, M02, M03, M04, M05, M06, M07,
-                        M10, M11, M12, M13, M14, M15, M16, M17,
-                        M20, M21, M22, M23, M24, M25, M26, M27,
-                        M30, M31, M32, M33, M34, M35, M36, M37,
-                        M40, M41, M42, M43, M44, M45, M46, M47,
-                        M50, M51, M52, M53, M54, M55, M56, M57,
-                        M60, M61, M62, M63, M64, M65, M66, M67,
-                        M70, M71, M72, M73, M74, M75, M76, M77,
-                        1, 2>(target_mask, control_mask, control_value_mask, matrix, state);
-                    // clang-format on
-                    return;
-                }
-                if (inlane_targets == 0b111) {
-                    // clang-format off
-                    three_target_dense_matrix_gate_simd_low<
-                        M00, M01, M02, M03, M04, M05, M06, M07,
-                        M10, M11, M12, M13, M14, M15, M16, M17,
-                        M20, M21, M22, M23, M24, M25, M26, M27,
-                        M30, M31, M32, M33, M34, M35, M36, M37,
-                        M40, M41, M42, M43, M44, M45, M46, M47,
-                        M50, M51, M52, M53, M54, M55, M56, M57,
-                        M60, M61, M62, M63, M64, M65, M66, M67,
-                        M70, M71, M72, M73, M74, M75, M76, M77,
-                        0, 1, 2>(control_mask, control_value_mask, matrix, state);
-                    // clang-format on
-                    return;
-                }
-            }
-        }
-    }
     // clang-format off
-    three_target_dense_matrix_gate_high<
+    using Rows = MatrixRows<8,
         M00, M01, M02, M03, M04, M05, M06, M07,
         M10, M11, M12, M13, M14, M15, M16, M17,
         M20, M21, M22, M23, M24, M25, M26, M27,
@@ -652,9 +217,62 @@ void three_target_dense_matrix_gate(std::uint64_t target_mask,
         M40, M41, M42, M43, M44, M45, M46, M47,
         M50, M51, M52, M53, M54, M55, M56, M57,
         M60, M61, M62, M63, M64, M65, M66, M67,
-        M70, M71, M72, M73, M74, M75, M76, M77, Complex<State::prec>>
-        (target_mask, control_mask, control_value_mask, matrix, state);
+        M70, M71, M72, M73, M74, M75, M76, M77>;
     // clang-format on
+    if constexpr (supports_gate_simd<State>) {
+        constexpr std::size_t complex_lanes = SimdComplex<State::prec>::complex_lanes;
+        const std::uint64_t inlane_targets = target_mask & (complex_lanes - 1);
+        if (can_use_gate_simd(control_mask, state)) {
+            if (inlane_targets == 0b0) {
+                three_target_dense_matrix_gate_high<Rows, SimdComplex<State::prec>>(
+                    target_mask, control_mask, control_value_mask, matrix, state);
+                return;
+            }
+            if constexpr (complex_lanes > 1) {
+                if (inlane_targets == 0b1) {
+                    three_target_dense_matrix_gate_simd_middle1<Rows, 0>(
+                        target_mask, control_mask, control_value_mask, matrix, state);
+                    return;
+                }
+            }
+            if constexpr (complex_lanes > 2) {
+                if (inlane_targets == 0b10) {
+                    three_target_dense_matrix_gate_simd_middle1<Rows, 1>(
+                        target_mask, control_mask, control_value_mask, matrix, state);
+                    return;
+                }
+                if (inlane_targets == 0b11) {
+                    three_target_dense_matrix_gate_simd_middle2<Rows, 0, 1>(
+                        target_mask, control_mask, control_value_mask, matrix, state);
+                    return;
+                }
+            }
+            if constexpr (complex_lanes > 4) {
+                if (inlane_targets == 0b100) {
+                    three_target_dense_matrix_gate_simd_middle1<Rows, 2>(
+                        target_mask, control_mask, control_value_mask, matrix, state);
+                    return;
+                }
+                if (inlane_targets == 0b101) {
+                    three_target_dense_matrix_gate_simd_middle2<Rows, 0, 2>(
+                        target_mask, control_mask, control_value_mask, matrix, state);
+                    return;
+                }
+                if (inlane_targets == 0b110) {
+                    three_target_dense_matrix_gate_simd_middle2<Rows, 1, 2>(
+                        target_mask, control_mask, control_value_mask, matrix, state);
+                    return;
+                }
+                if (inlane_targets == 0b111) {
+                    three_target_dense_matrix_gate_simd_low<Rows, 0, 1, 2>(
+                        control_mask, control_value_mask, matrix, state);
+                    return;
+                }
+            }
+        }
+    }
+    three_target_dense_matrix_gate_high<Rows, Complex<State::prec>>(
+        target_mask, control_mask, control_value_mask, matrix, state);
 }
 
 }  // namespace scaluq::internal

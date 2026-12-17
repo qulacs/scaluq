@@ -184,6 +184,41 @@ Complex<P> effective_coef(const Complex<P>& coef) {
     if constexpr (Kind == CoefKind::One) return Complex<P>(1, 0);
 }
 
+template <Precision P, CoefKind... Kinds>
+void check_dot_row() {
+    constexpr auto n = sizeof...(Kinds);
+    []<std::size_t... I>(std::index_sequence<I...>) {
+        const Kokkos::Array<SimdComplex<P>, n> values{load<P>(make_values<P>(2 * I + 1))...};
+        const auto result =
+            SimdComplex<P>::dot_row(values, SimdCoef<P, Kinds>::splat(make_complex<P>(I + 4))...);
+        if constexpr (((Kinds == CoefKind::Zero) && ...)) {
+            static_assert(
+                std::is_same_v<decltype(result), const typename SimdComplex<P>::ZeroExpression>);
+        }
+        const std::array coefs{effective_coef<P, Kinds>(make_complex<P>(I + 4))...};
+        Values<P> expected{};
+        for (std::size_t lane = 0; lane < expected.size(); ++lane) {
+            for (std::size_t i = 0; i < n; ++i) {
+                expected[lane] += coefs[i] * make_complex<P>(2 * i + 1 + lane);
+            }
+        }
+        expect_equal<P>(store<P>(result), expected);
+    }(std::make_index_sequence<n>{});
+}
+
+TEST(SimdComplexTest, DotRow) {
+    using enum CoefKind;
+    for_each_precision([]<Precision P>() {
+        check_dot_row<P, Zero, Zero, Zero, Zero>();
+        check_dot_row<P, Zero, One, Real, One>();
+        check_dot_row<P, Imag, Zero, Imag, Zero>();
+        check_dot_row<P, Zero, Imag, One, Real>();
+        check_dot_row<P, General, General, General, General>();
+        check_dot_row<P, Zero, One, Imag, General, Real, Zero, General, One>();
+        check_dot_row<P, General, General, General, General, General, General, General, General>();
+    });
+}
+
 // Checks operator* and fma for a coefficient that holds lane_coefs[lane] in each complex lane.
 template <Precision P, CoefKind Kind>
 void check_coef(const SimdCoef<P, Kind>& coef, const Values<P>& lane_coefs) {

@@ -60,7 +60,8 @@ void apply_kernel(std::uint64_t targets,
                   bool scalar,
                   std::index_sequence<I...>) {
     if (scalar) {
-        three_target_dense_matrix_gate_high<matrix_kind<Pattern>(I)..., Complex<State::prec>>(
+        using Rows = scaluq::internal::MatrixRows<8, matrix_kind<Pattern>(I)...>;
+        three_target_dense_matrix_gate_high<Rows, Complex<State::prec>>(
             targets, controls, values, matrix, state);
     } else {
         three_target_dense_matrix_gate<matrix_kind<Pattern>(I)...>(

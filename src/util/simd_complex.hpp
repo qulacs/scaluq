@@ -87,6 +87,7 @@ public:
     class ZeroExpression;
 
     class Coef {
+        friend class SimdComplex;
         Simd _real, _imag;
         Coef(const Simd& real, const Simd& imag) : _real(real), _imag(imag) {}
 
@@ -117,6 +118,7 @@ public:
     };
 
     class RCoef {
+        friend class SimdComplex;
         Simd _value;
         explicit RCoef(const Simd& value) : _value(value) {}
 
@@ -143,6 +145,7 @@ public:
     };
 
     class ICoef {
+        friend class SimdComplex;
         Simd _value;
         explicit ICoef(const Simd& value) : _value(value) {}
 
@@ -212,6 +215,64 @@ public:
         SimdComplex fma(const SimdComplex& value, ZeroExpression) const { return value; }
     };
 
+private:
+    // Accumulate both components against the original lanes. Multiplying the imaginary
+    // sum by i once per row saves a shuffle and sign change on each input.
+    template <bool HasRe, bool HasIm>
+    struct Dot {
+        Simd re, im;
+
+        template <bool HasSum>
+        static Simd accumulate(Simd coefficient, Simd value, Simd sum) {
+            if constexpr (HasSum) return hn::MulAdd(coefficient, value, sum);
+            return hn::Mul(coefficient, value);
+        }
+
+        template <typename C>
+        auto add(const C& c, Simd v) const {
+            if constexpr (std::is_same_v<C, ZeroCoef>) {
+                return *this;
+            } else if constexpr (std::is_same_v<C, OneCoef>) {
+                return Dot<true, HasIm>{HasRe ? hn::Add(re, v) : v, im};
+            } else if constexpr (std::is_same_v<C, RCoef>) {
+                return Dot<true, HasIm>{accumulate<HasRe>(c._value, v, re), im};
+            } else if constexpr (std::is_same_v<C, ICoef>) {
+                return Dot<HasRe, true>{re, accumulate<HasIm>(c._value, v, im)};
+            } else {
+                return Dot<true, true>{accumulate<HasRe>(c._real, v, re),
+                                       accumulate<HasIm>(c._imag, v, im)};
+            }
+        }
+
+        auto finish() const {
+            if constexpr (HasRe && HasIm) {
+                return SimdComplex(hn::AddSub(re, hn::Reverse2(Tag{}, im)));
+            } else if constexpr (HasRe) {
+                return SimdComplex(re);
+            } else if constexpr (HasIm) {
+                return SimdComplex(im).multiply_by_i();
+            } else {
+                return ZeroExpression{};
+            }
+        }
+
+        template <typename C, typename... Rest>
+        auto reduce(const SimdComplex* v, const C& c, const Rest&... rest) const {
+            const auto next = add(c, v->_data);
+            if constexpr (sizeof...(Rest) == 0)
+                return next.finish();
+            else
+                return next.reduce(v + 1, rest...);
+        }
+    };
+
+public:
+    template <typename... Coefs>
+    static auto dot_row(const Kokkos::Array<SimdComplex, sizeof...(Coefs)>& v,
+                        const Coefs&... coefs) {
+        return Dot<false, false>{}.reduce(v.data(), coefs...);
+    }
+
     explicit SimdComplex(const Simd& data) : _data(data) {}
 
     static SimdComplex zero() { return SimdComplex(hn::Zero(Tag{})); }
@@ -260,5 +321,56 @@ public:
 };
 
 #endif
+
+// A heterogeneous row of precomputed coefficients. Index each field so repeated
+// coefficient types stay distinct without relying on std::tuple in device code.
+template <std::size_t Column, typename C>
+struct MatrixEntry {
+    C coef;
+};
+
+template <typename Indices, typename... Coefs>
+struct MatrixRow;
+
+template <std::size_t... I, typename... Coefs>
+struct MatrixRow<std::index_sequence<I...>, Coefs...> : MatrixEntry<I, Coefs>... {
+    template <typename Packet>
+    KOKKOS_FORCEINLINE_FUNCTION auto dot(const Kokkos::Array<Packet, sizeof...(I)>& values) const {
+        return Packet::dot_row(values, MatrixEntry<I, Coefs>::coef...);
+    }
+};
+
+template <std::size_t N, CoefKind... Kinds>
+struct MatrixRows {
+    static_assert(sizeof...(Kinds) == N * N);
+    static constexpr CoefKind kinds[] = {Kinds...};
+
+    // Each lane XORs its in-register target bits into both the row and column.
+    template <typename Packet,
+              std::size_t Row,
+              std::size_t Col,
+              std::size_t... Bits,
+              typename Matrix,
+              std::size_t... Lanes>
+    static auto entry(const Matrix& m, std::index_sequence<Lanes...>) {
+        if constexpr (sizeof...(Bits) == 0) {
+            return CoefFor<Packet, kinds[Row * N + Col]>::splat(m[Row][Col]);
+        } else {
+            constexpr auto kind = common_coef_kind(kinds[(Row ^ Lanes) * N + (Col ^ Lanes)]...);
+            return CoefFor<Packet, kind>::template select_complex_lane_bits<Bits...>(
+                m[Row ^ Lanes][Col ^ Lanes]...);
+        }
+    }
+
+    template <typename Packet, std::size_t Row, std::size_t... Bits, typename Matrix>
+    static auto make(const Matrix& m) {
+        return [&]<std::size_t... I>(std::index_sequence<I...> columns) {
+            using Lanes = std::make_index_sequence<1ULL << sizeof...(Bits)>;
+            return MatrixRow<decltype(columns),
+                             decltype(entry<Packet, Row, I, Bits...>(m, Lanes{}))...>{
+                {entry<Packet, Row, I, Bits...>(m, Lanes{})}...};
+        }(std::make_index_sequence<N>{});
+    }
+};
 
 }  // namespace scaluq::internal

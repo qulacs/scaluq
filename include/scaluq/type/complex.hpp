@@ -134,6 +134,27 @@ public:
         }
     };
 
+    // Keep the scalar reduction balanced, including on device backends.
+    KOKKOS_FORCEINLINE_FUNCTION static auto dot_row(const Kokkos::Array<Complex, 4>& v,
+                                                    const auto& a,
+                                                    const auto& b,
+                                                    const auto& c,
+                                                    const auto& d) {
+        return b.fma(v[1], a * v[0]) + d.fma(v[3], c * v[2]);
+    }
+    KOKKOS_FORCEINLINE_FUNCTION static auto dot_row(const Kokkos::Array<Complex, 8>& v,
+                                                    const auto& a,
+                                                    const auto& b,
+                                                    const auto& c,
+                                                    const auto& d,
+                                                    const auto& e,
+                                                    const auto& f,
+                                                    const auto& g,
+                                                    const auto& h) {
+        return (b.fma(v[1], a * v[0]) + d.fma(v[3], c * v[2])) +
+               (f.fma(v[5], e * v[4]) + h.fma(v[7], g * v[6]));
+    }
+
     KOKKOS_INLINE_FUNCTION Complex() : _real{0}, _imag{0} {}
     KOKKOS_INLINE_FUNCTION Complex(ZeroExpression) : Complex() {}
     template <typename Scalar>
