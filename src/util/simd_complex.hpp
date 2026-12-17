@@ -348,34 +348,41 @@ struct MatrixRow<std::index_sequence<I...>, Coefs...> : MatrixEntry<I, Coefs>...
 template <std::size_t N, CoefKind... Kinds>
 struct MatrixRows {
     static_assert(sizeof...(Kinds) == N * N);
-    static constexpr CoefKind kinds[] = {Kinds...};
+    static constexpr std::array<CoefKind, N * N> kinds{Kinds...};
 
     // Each lane XORs its in-register target bits into both the row and column.
-    template <typename Packet,
-              std::size_t Row,
-              std::size_t Col,
-              std::size_t... Bits,
-              typename Matrix,
-              std::size_t... Lanes>
-    static auto entry(const Matrix& m, std::index_sequence<Lanes...>) {
-        if constexpr (sizeof...(Bits) == 0) {
-            return CoefFor<Packet, kinds[Row * N + Col]>::splat(m[Row][Col]);
-        } else {
-            constexpr auto kind = common_coef_kind(kinds[(Row ^ Lanes) * N + (Col ^ Lanes)]...);
-            return CoefFor<Packet, kind>::template select_complex_lane_bits<Bits...>(
-                m[Row ^ Lanes][Col ^ Lanes]...);
+    // Separate RowMaker from operator() so the Bits... pack is not followed by a deduced type.
+    template <typename Packet, std::size_t Row, std::size_t... Bits>
+    struct RowMaker {
+        template <std::size_t Col, typename Matrix, std::size_t... Lanes>
+        static auto entry(const Matrix& m, std::index_sequence<Lanes...>) {
+            if constexpr (sizeof...(Bits) == 0) {
+                constexpr CoefKind kind = kinds[Row * N + Col];
+                return CoefFor<Packet, kind>::splat(m[Row][Col]);
+            } else {
+                constexpr CoefKind kind =
+                    common_coef_kind(kinds[(Row ^ Lanes) * N + (Col ^ Lanes)]...);
+                return CoefFor<Packet, kind>::template select_complex_lane_bits<Bits...>(
+                    m[Row ^ Lanes][Col ^ Lanes]...);
+            }
         }
-    }
 
-    template <typename Packet, std::size_t Row, std::size_t... Bits, typename Matrix>
-    static auto make(const Matrix& m) {
-        return [&]<std::size_t... I>(std::index_sequence<I...> columns) {
+        template <typename Matrix, std::size_t... I>
+        static auto make_cols(const Matrix& m, std::index_sequence<I...> columns) {
             using Lanes = std::make_index_sequence<1ULL << sizeof...(Bits)>;
             return MatrixRow<decltype(columns),
-                             decltype(entry<Packet, Row, I, Bits...>(m, Lanes{}))...>{
-                {entry<Packet, Row, I, Bits...>(m, Lanes{})}...};
-        }(std::make_index_sequence<N>{});
-    }
+                             decltype(RowMaker::template entry<I>(m, Lanes{}))...>{
+                {RowMaker::template entry<I>(m, Lanes{})}...};
+        }
+
+        template <typename Matrix>
+        auto operator()(const Matrix& m) const {
+            return make_cols(m, std::make_index_sequence<N>{});
+        }
+    };
+
+    template <typename Packet, std::size_t Row, std::size_t... Bits>
+    static constexpr RowMaker<Packet, Row, Bits...> make{};
 };
 
 }  // namespace scaluq::internal
