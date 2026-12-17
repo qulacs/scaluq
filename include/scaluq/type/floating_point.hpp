@@ -100,6 +100,9 @@ using BF16 = hip_bfloat16;
 using BF16 = sycl::ext::oneapi::bfloat16;
 #elif STDFLOAT_ENABLED && defined(__STDCPP_BFLOAT16_T__)
 using BF16 = std::bfloat16_t;
+#elif defined(__clang__)
+// Clang provides a native bfloat16 type in C++20 without std::bfloat16_t.
+using BF16 = __bf16;
 #else
 static_assert(false, "This compiler does not support standard BF16 type.");
 #endif

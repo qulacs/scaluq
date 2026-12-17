@@ -447,24 +447,31 @@ struct MatrixRows {
             }
         }
 
-        template <std::size_t Row, typename Matrix, std::size_t... Cols>
-        static auto row(const Matrix& m, std::index_sequence<Cols...> columns) {
-            using Lanes = std::make_index_sequence<step>;
-            return MatrixRow<decltype(columns), decltype(entry<Row, Cols>(m, Lanes{}))...>{
-                {entry<Row, Cols>(m, Lanes{})}...};
-        }
+        using Lanes = std::make_index_sequence<step>;
 
-        template <typename Matrix, std::size_t... I>
-        static auto make(const Matrix& m, std::index_sequence<I...>) {
-            using Columns = std::make_index_sequence<N>;
+        template <std::size_t R, typename Matrix, std::size_t... Cols>
+        using RowBase =
+            MatrixRow<std::index_sequence<Cols...>,
+                      decltype(entry<R, Cols>(std::declval<const Matrix&>(), Lanes{}))...>;
+
+        // Construct rows in place. Clang 18 can lose a half-precision coefficient
+        // when returning a small row of mixed coefficient types by value.
+        template <std::size_t R, typename Matrix, std::size_t... Cols>
+        struct Row : RowBase<R, Matrix, Cols...> {
+            explicit Row(const Matrix& m)
+                : RowBase<R, Matrix, Cols...>{{entry<R, Cols>(m, Lanes{})}...} {}
+        };
+
+        template <typename Matrix, std::size_t... I, std::size_t... Cols>
+        static auto make(const Matrix& m, std::index_sequence<I...>, std::index_sequence<Cols...>) {
             return PreparedMatrix<std::index_sequence<(I * step)...>,
-                                  decltype(row<I * step>(m, Columns{}))...>{
-                {row<I * step>(m, Columns{})}...};
+                                  Row<I * step, Matrix, Cols...>...>{
+                {Row<I * step, Matrix, Cols...>(m)}...};
         }
 
         template <typename Matrix>
         auto operator()(const Matrix& m) const {
-            return make(m, std::make_index_sequence<N / step>{});
+            return make(m, std::make_index_sequence<N / step>{}, std::make_index_sequence<N>{});
         }
     };
 
