@@ -285,9 +285,12 @@ void run_case(GateKind gate,
         value_mask_from(bench_case.controls, bench_case.control_values);
     constexpr std::size_t complex_lanes = gate_complex_lanes<State>();
     const std::uint64_t inlane_mask = complex_lanes - 1;
-    const char* path = (target_mask & inlane_mask) != 0
-                           ? ((control_mask & inlane_mask) == 0 ? "in-lane" : "scalar")
-                           : ((control_mask & inlane_mask) == 0 ? "contiguous" : "scalar");
+    const char* path = "scalar";
+    if constexpr (scaluq::internal::supports_gate_simd<State>) {
+        if (scaluq::internal::can_use_gate_simd(control_mask, initial)) {
+            path = (target_mask & inlane_mask) != 0 ? "in-lane" : "contiguous";
+        }
+    }
 
     State baseline_state = initial.copy();
     State simd_state = initial.copy();
@@ -419,8 +422,15 @@ int main(int argc, char** argv) {
             if (n_qubits > 8) {
                 cases.push_back({"target-4 control-8", 4, {8}, {1}});
             }
+#ifdef SCALUQ_FLOAT64
             run_precision<scaluq::Precision::F64>(n_qubits, cases, "f64");
+#endif
+#ifdef SCALUQ_FLOAT32
             run_precision<scaluq::Precision::F32>(n_qubits, cases, "f32");
+#endif
+#ifdef SCALUQ_FLOAT16
+            run_precision<scaluq::Precision::F16>(n_qubits, cases, "f16");
+#endif
         }
     }
     scaluq::finalize();

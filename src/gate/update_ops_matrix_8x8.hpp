@@ -20,14 +20,7 @@ void three_target_dense_matrix_gate_high(std::uint64_t target_mask,
     const std::uint64_t target2 = outer_target_mask ^ target0 ^ target1;
     const std::uint64_t skip_mask = outer_target_mask | control_mask;
 
-    const auto row0 = Rows::template make<Packet, 0>(matrix);
-    const auto row1 = Rows::template make<Packet, 1>(matrix);
-    const auto row2 = Rows::template make<Packet, 2>(matrix);
-    const auto row3 = Rows::template make<Packet, 3>(matrix);
-    const auto row4 = Rows::template make<Packet, 4>(matrix);
-    const auto row5 = Rows::template make<Packet, 5>(matrix);
-    const auto row6 = Rows::template make<Packet, 6>(matrix);
-    const auto row7 = Rows::template make<Packet, 7>(matrix);
+    const auto prepared = Rows::template prepare<Packet>(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     Kokkos::parallel_for(
@@ -52,14 +45,14 @@ void three_target_dense_matrix_gate_high(std::uint64_t target_mask,
             const auto v6 = Packet::load_aligned(&state.at_unsafe(basis6));
             const auto v7 = Packet::load_aligned(&state.at_unsafe(basis7));
             const Kokkos::Array<Packet, 8> values{v0, v1, v2, v3, v4, v5, v6, v7};
-            row0.dot(values).store_aligned(&state.at_unsafe(basis0));
-            row1.dot(values).store_aligned(&state.at_unsafe(basis1));
-            row2.dot(values).store_aligned(&state.at_unsafe(basis2));
-            row3.dot(values).store_aligned(&state.at_unsafe(basis3));
-            row4.dot(values).store_aligned(&state.at_unsafe(basis4));
-            row5.dot(values).store_aligned(&state.at_unsafe(basis5));
-            row6.dot(values).store_aligned(&state.at_unsafe(basis6));
-            row7.dot(values).store_aligned(&state.at_unsafe(basis7));
+            prepared.template dot<0>(values).store_aligned(&state.at_unsafe(basis0));
+            prepared.template dot<1>(values).store_aligned(&state.at_unsafe(basis1));
+            prepared.template dot<2>(values).store_aligned(&state.at_unsafe(basis2));
+            prepared.template dot<3>(values).store_aligned(&state.at_unsafe(basis3));
+            prepared.template dot<4>(values).store_aligned(&state.at_unsafe(basis4));
+            prepared.template dot<5>(values).store_aligned(&state.at_unsafe(basis5));
+            prepared.template dot<6>(values).store_aligned(&state.at_unsafe(basis6));
+            prepared.template dot<7>(values).store_aligned(&state.at_unsafe(basis7));
         });
 }
 
@@ -77,10 +70,7 @@ void three_target_dense_matrix_gate_simd_middle1(std::uint64_t target_mask,
     const std::uint64_t target1 = outer_target_mask ^ target0;
     const std::uint64_t skip_mask = outer_target_mask | control_mask;
 
-    const auto row0 = Rows::template make<SimdType, 0, TargetBit0>(matrix);
-    const auto row2 = Rows::template make<SimdType, 2, TargetBit0>(matrix);
-    const auto row4 = Rows::template make<SimdType, 4, TargetBit0>(matrix);
-    const auto row6 = Rows::template make<SimdType, 6, TargetBit0>(matrix);
+    const auto prepared = Rows::template prepare<SimdType, TargetBit0>(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     Kokkos::parallel_for(
@@ -101,10 +91,10 @@ void three_target_dense_matrix_gate_simd_middle1(std::uint64_t target_mask,
             const auto v6 = SimdType::load_aligned(&state.at_unsafe(basis6));
             const auto v7 = v6.template permute_complex_lanes_xor<(1ULL << TargetBit0)>();
             const Kokkos::Array<SimdType, 8> values{v0, v1, v2, v3, v4, v5, v6, v7};
-            row0.dot(values).store_aligned(&state.at_unsafe(basis0));
-            row2.dot(values).store_aligned(&state.at_unsafe(basis2));
-            row4.dot(values).store_aligned(&state.at_unsafe(basis4));
-            row6.dot(values).store_aligned(&state.at_unsafe(basis6));
+            prepared.template dot<0>(values).store_aligned(&state.at_unsafe(basis0));
+            prepared.template dot<2>(values).store_aligned(&state.at_unsafe(basis2));
+            prepared.template dot<4>(values).store_aligned(&state.at_unsafe(basis4));
+            prepared.template dot<6>(values).store_aligned(&state.at_unsafe(basis6));
         });
 }
 
@@ -123,8 +113,7 @@ void three_target_dense_matrix_gate_simd_middle2(std::uint64_t target_mask,
     const std::uint64_t target0 = outer_target_mask;
     const std::uint64_t skip_mask = outer_target_mask | control_mask;
 
-    const auto row0 = Rows::template make<SimdType, 0, TargetBit0, TargetBit1>(matrix);
-    const auto row4 = Rows::template make<SimdType, 4, TargetBit0, TargetBit1>(matrix);
+    const auto prepared = Rows::template prepare<SimdType, TargetBit0, TargetBit1>(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     Kokkos::parallel_for(
@@ -145,8 +134,8 @@ void three_target_dense_matrix_gate_simd_middle2(std::uint64_t target_mask,
             const auto v7 = v4.template permute_complex_lanes_xor<(1ULL << TargetBit0) |
                                                                   (1ULL << TargetBit1)>();
             const Kokkos::Array<SimdType, 8> values{v0, v1, v2, v3, v4, v5, v6, v7};
-            row0.dot(values).store_aligned(&state.at_unsafe(basis0));
-            row4.dot(values).store_aligned(&state.at_unsafe(basis4));
+            prepared.template dot<0>(values).store_aligned(&state.at_unsafe(basis0));
+            prepared.template dot<4>(values).store_aligned(&state.at_unsafe(basis4));
         });
 }
 
@@ -165,7 +154,8 @@ void three_target_dense_matrix_gate_simd_low(std::uint64_t control_mask,
     static_assert((1ULL << TargetBit2) < complex_lanes);
     const std::uint64_t skip_mask = control_mask;
 
-    const auto row0 = Rows::template make<SimdType, 0, TargetBit0, TargetBit1, TargetBit2>(matrix);
+    const auto prepared =
+        Rows::template prepare<SimdType, TargetBit0, TargetBit1, TargetBit2>(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     Kokkos::parallel_for(
@@ -188,7 +178,7 @@ void three_target_dense_matrix_gate_simd_low(std::uint64_t control_mask,
                 v0.template permute_complex_lanes_xor<(1ULL << TargetBit0) | (1ULL << TargetBit1) |
                                                       (1ULL << TargetBit2)>();
             const Kokkos::Array<SimdType, 8> values{v0, v1, v2, v3, v4, v5, v6, v7};
-            row0.dot(values).store_aligned(&state.at_unsafe(basis0));
+            prepared.template dot<0>(values).store_aligned(&state.at_unsafe(basis0));
         });
 }
 
@@ -219,58 +209,31 @@ void three_target_dense_matrix_gate(std::uint64_t target_mask,
         M60, M61, M62, M63, M64, M65, M66, M67,
         M70, M71, M72, M73, M74, M75, M76, M77>;
     // clang-format on
+#ifdef SCALUQ_HAS_HOST_SIMD
     if constexpr (supports_gate_simd<State>) {
-        constexpr std::size_t complex_lanes = SimdComplex<State::prec>::complex_lanes;
-        const std::uint64_t inlane_targets = target_mask & (complex_lanes - 1);
+        using Packet = SimdComplex<State::prec>;
+        constexpr auto lanes = Packet::complex_lanes;
         if (can_use_gate_simd(control_mask, state)) {
-            if (inlane_targets == 0b0) {
-                three_target_dense_matrix_gate_high<Rows, SimdComplex<State::prec>>(
-                    target_mask, control_mask, control_value_mask, matrix, state);
-                return;
-            }
-            if constexpr (complex_lanes > 1) {
-                if (inlane_targets == 0b1) {
-                    three_target_dense_matrix_gate_simd_middle1<Rows, 0>(
-                        target_mask, control_mask, control_value_mask, matrix, state);
-                    return;
-                }
-            }
-            if constexpr (complex_lanes > 2) {
-                if (inlane_targets == 0b10) {
-                    three_target_dense_matrix_gate_simd_middle1<Rows, 1>(
-                        target_mask, control_mask, control_value_mask, matrix, state);
-                    return;
-                }
-                if (inlane_targets == 0b11) {
-                    three_target_dense_matrix_gate_simd_middle2<Rows, 0, 1>(
-                        target_mask, control_mask, control_value_mask, matrix, state);
-                    return;
-                }
-            }
-            if constexpr (complex_lanes > 4) {
-                if (inlane_targets == 0b100) {
-                    three_target_dense_matrix_gate_simd_middle1<Rows, 2>(
-                        target_mask, control_mask, control_value_mask, matrix, state);
-                    return;
-                }
-                if (inlane_targets == 0b101) {
-                    three_target_dense_matrix_gate_simd_middle2<Rows, 0, 2>(
-                        target_mask, control_mask, control_value_mask, matrix, state);
-                    return;
-                }
-                if (inlane_targets == 0b110) {
-                    three_target_dense_matrix_gate_simd_middle2<Rows, 1, 2>(
-                        target_mask, control_mask, control_value_mask, matrix, state);
-                    return;
-                }
-                if (inlane_targets == 0b111) {
-                    three_target_dense_matrix_gate_simd_low<Rows, 0, 1, 2>(
-                        control_mask, control_value_mask, matrix, state);
-                    return;
-                }
-            }
+            dispatch_inlane_targets<3, lanes>(
+                target_mask & (lanes - 1), [&]<std::size_t... Bits>(std::index_sequence<Bits...>) {
+                    if constexpr (sizeof...(Bits) == 0) {
+                        three_target_dense_matrix_gate_high<Rows, Packet>(
+                            target_mask, control_mask, control_value_mask, matrix, state);
+                    } else if constexpr (sizeof...(Bits) == 1) {
+                        three_target_dense_matrix_gate_simd_middle1<Rows, Bits...>(
+                            target_mask, control_mask, control_value_mask, matrix, state);
+                    } else if constexpr (sizeof...(Bits) == 2) {
+                        three_target_dense_matrix_gate_simd_middle2<Rows, Bits...>(
+                            target_mask, control_mask, control_value_mask, matrix, state);
+                    } else {
+                        three_target_dense_matrix_gate_simd_low<Rows, Bits...>(
+                            control_mask, control_value_mask, matrix, state);
+                    }
+                });
+            return;
         }
     }
+#endif
     three_target_dense_matrix_gate_high<Rows, Complex<State::prec>>(
         target_mask, control_mask, control_value_mask, matrix, state);
 }

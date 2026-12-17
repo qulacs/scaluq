@@ -14,14 +14,9 @@ namespace internal {
 
 template <typename State>
 #ifdef SCALUQ_HAS_HOST_SIMD
-inline constexpr bool supports_gate_simd = [] {
-    if constexpr ((State::space == ExecutionSpace::Host ||
-                   State::space == ExecutionSpace::HostSerial) &&
-                  (State::prec == Precision::F64 || State::prec == Precision::F32)) {
-        return SimdComplex<State::prec>::complex_lanes > 0;
-    }
-    return false;
-}();
+inline constexpr bool supports_gate_simd =
+    (State::space == ExecutionSpace::Host || State::space == ExecutionSpace::HostSerial) &&
+    SimdTraits<State::prec>::supported;
 #else
 inline constexpr bool supports_gate_simd = false;
 #endif

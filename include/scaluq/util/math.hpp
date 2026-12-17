@@ -19,7 +19,7 @@
 
 namespace scaluq::internal {
 #ifdef SCALUQ_FLOAT16
-#ifdef SCALUQ_USE_SYCL
+#if defined(SCALUQ_USE_SYCL) || !defined(__STDCPP_FLOAT16_T__)
 DEFINE_KOKKOS_CAST(abs, F16)
 DEFINE_KOKKOS_CAST(sqrt, F16)
 DEFINE_KOKKOS_CAST(sin, F16)

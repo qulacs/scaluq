@@ -28,7 +28,10 @@ namespace hn = scaluq::internal::hn;
 namespace simd_ops = scaluq::internal::simd_ops;
 
 template <typename Scalar>
-using Bits = std::conditional_t<sizeof(Scalar) == 4, std::uint32_t, std::uint64_t>;
+using Bits =
+    std::conditional_t<sizeof(Scalar) == 2,
+                       std::uint16_t,
+                       std::conditional_t<sizeof(Scalar) == 4, std::uint32_t, std::uint64_t>>;
 
 template <typename Scalar>
 auto special_values() {
@@ -118,8 +121,11 @@ using Values = std::array<Complex<P>, SimdComplex<P>::complex_lanes>;
 
 template <Precision P>
 Complex<P> make_complex(std::size_t index) {
-    const double value = static_cast<double>(index);
-    return Complex<P>(0.5 * value - 1.25, 0.75 - 0.25 * value);
+    // Bound the products and eight-term sums to exact binary16 values.
+    if constexpr (P == Precision::F16) {
+        return Complex<P>(0.25 * (index % 16) - 1.75, 0.75 - 0.25 * (index % 8));
+    }
+    return Complex<P>(0.5 * index - 1.25, 0.75 - 0.25 * index);
 }
 
 template <Precision P>
@@ -155,6 +161,9 @@ void expect_equal(const Values<P>& actual, const Values<P>& expected) {
 
 template <typename Check>
 void for_each_precision([[maybe_unused]] Check check) {
+#ifdef SCALUQ_FLOAT16
+    check.template operator()<Precision::F16>();
+#endif
 #ifdef SCALUQ_FLOAT32
     check.template operator()<Precision::F32>();
 #endif
@@ -256,7 +265,7 @@ void check_lane_selection() {
         }
         using Coef = SimdCoef<P, Kind>;
         const auto coef = []<std::size_t... I>(std::index_sequence<I...>) {
-            return Coef::template select_complex_lane_bits<Bits...>(make_complex<P>(I)...);
+            return Coef::template select_complex_lane_bits<Bits...>({make_complex<P>(I)...});
         }(std::make_index_sequence<(std::size_t{1} << sizeof...(Bits))>{});
         check_coef<P, Kind>(coef, lane_coefs);
         if constexpr (sizeof...(Bits) == 1) {
@@ -269,9 +278,10 @@ void check_lane_selection() {
 
 TEST(SimdComplexTest, MultiplyByIPreservesBits) {
     for_each_precision([]<Precision P>() {
-        using Scalar = std::conditional_t<P == Precision::F64, double, float>;
+        using Scalar = scaluq::internal::Float<P>;
         constexpr auto sign_bit = Bits<Scalar>{1} << (sizeof(Scalar) * 8 - 1);
-        const auto special = special_values<Scalar>();
+        const auto special =
+            special_values<std::conditional_t<P == Precision::F64, double, float>>();
         for (std::size_t offset = 0; offset < special.size(); ++offset) {
             Values<P> values;
             for (std::size_t lane = 0; lane < values.size(); ++lane) {
@@ -300,19 +310,82 @@ TEST(SimdComplexTest, SplatCoefficients) {
 
 TEST(SimdComplexTest, LaneSelectedCoefficients) {
     for_each_precision_and_kind([]<Precision P, CoefKind Kind>() {
-        check_lane_selection<P, Kind, 0>();
-        check_lane_selection<P, Kind, 1>();
-        check_lane_selection<P, Kind, 2>();
-        check_lane_selection<P, Kind, 0, 1>();
-        check_lane_selection<P, Kind, 0, 2>();
-        check_lane_selection<P, Kind, 1, 2>();
-        check_lane_selection<P, Kind, 0, 1, 2>();
+        constexpr auto lanes = SimdComplex<P>::complex_lanes;
+        for (std::size_t mask = 1; mask < lanes; ++mask) {
+            scaluq::internal::dispatch_inlane_targets<std::countr_zero(lanes), lanes>(
+                mask, [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    EXPECT_EQ(mask, (0ULL | ... | (1ULL << I)));
+                    if constexpr (sizeof...(I) != 0) check_lane_selection<P, Kind, I...>();
+                });
+        }
+    });
+}
+
+#ifdef SCALUQ_FLOAT16
+static_assert(SimdComplex<Precision::F16>::complex_lanes ==
+              HWY_MAX_BYTES / (HWY_HAVE_FLOAT16 ? 4 : 8));
+
+#if !HWY_HAVE_FLOAT16
+TEST(SimdComplexTest, PromotedHalfRoundsOnlyOnStore) {
+    constexpr auto p = Precision::F16;
+    using Packet = SimdComplex<p>;
+    Values<p> large, small;
+    large.fill(Complex<p>(2048, -2048));
+    small.fill(Complex<p>(1, -1));
+    const auto sum = load<p>(large) + load<p>(small);
+    const auto minus_one = Packet::RCoef::splat(Complex<p>(-1));
+    expect_equal<p>(store<p>(minus_one.fma(load<p>(large), sum)), small);
+}
+#endif
+#endif
+
+TEST(SimdComplexTest, DispatchFourBits) {
+    for (std::size_t mask = 0; mask < 16; ++mask) {
+        std::size_t remaining = mask;
+        scaluq::internal::dispatch_inlane_targets<4, 16>(
+            mask, [&]<std::size_t... I>(std::index_sequence<I...>) {
+                for (auto bit : std::array<std::size_t, sizeof...(I)>{I...}) {
+                    EXPECT_EQ(bit, static_cast<std::size_t>(std::countr_zero(remaining)));
+                    remaining &= remaining - 1;
+                }
+            });
+        EXPECT_EQ(remaining, 0u);
+    }
+}
+
+TEST(SimdComplexTest, PreparedMatrix) {
+    using enum CoefKind;
+    using Rows = scaluq::internal::MatrixRows<2, One, Imag, Real, Zero>;
+    for_each_precision([]<Precision P>() {
+        using Packet = SimdComplex<P>;
+        using C = Complex<P>;
+        const C matrix[2][2]{{C(1), C(0, 0.5)}, {C(-2), C(0)}};
+        const auto a = make_values<P>(1);
+        const auto b = make_values<P>(3);
+        const Kokkos::Array<Packet, 2> v{load<P>(a), load<P>(b)};
+        const auto prepared = Rows::template prepare<Packet>(matrix);
+        Values<P> first, second;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            first[i] = a[i] + matrix[0][1] * b[i];
+            second[i] = matrix[1][0] * a[i];
+        }
+        expect_equal<P>(store<P>(prepared.template dot<0>(v)), first);
+        expect_equal<P>(store<P>(prepared.template dot<1>(v)), second);
+        if constexpr (Packet::complex_lanes >= 2) {
+            const auto packed = Rows::template prepare<Packet, 0>(matrix);
+            Values<P> expected;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                expected[i] = (i & 1) ? matrix[1][0] * b[i] : first[i];
+            }
+            expect_equal<P>(store<P>(packed.template dot<0>(v)), expected);
+        }
     });
 }
 
 TEST(SimdComplexTest, XorPermutations) {
     for_each_precision([]<Precision P>() {
-        const auto values = make_values<P>(0);
+        Values<P> values;
+        for (std::size_t i = 0; i < values.size(); ++i) values[i] = Complex<P>(i, i + 1);
         const auto check = [&]<std::size_t Mask>() {
             Values<P> expected;
             for (std::size_t lane = 0; lane < values.size(); ++lane) {

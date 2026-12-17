@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <scaluq/type/floating_point.hpp>
 #include <utility>
 
 // Highway is host-only, so offload toolchains (CUDA/HIP/SYCL) disable it across both host and
@@ -31,6 +32,30 @@ namespace scaluq::internal {
 
 namespace hn = hwy::HWY_NAMESPACE;
 
+template <Precision P>
+struct SimdTraits {
+    static constexpr bool supported = false;
+};
+
+template <typename Storage, typename Compute = Storage>
+struct SimdTypes {
+    static constexpr bool supported = true;
+    using StorageScalar = Storage;
+    using ComputeScalar = Compute;
+    using ComputeTag = hn::ScalableTag<Compute>;
+    using StorageTag = hn::Rebind<Storage, ComputeTag>;
+};
+
+template <>
+struct SimdTraits<Precision::F64> : SimdTypes<double> {};
+template <>
+struct SimdTraits<Precision::F32> : SimdTypes<float> {};
+#ifdef SCALUQ_FLOAT16
+template <>
+struct SimdTraits<Precision::F16>
+    : SimdTypes<hwy::float16_t, std::conditional_t<HWY_HAVE_FLOAT16, hwy::float16_t, float>> {};
+#endif
+
 namespace simd_ops {
 
 template <typename Scalar>
@@ -58,9 +83,10 @@ template <typename Scalar, std::size_t... Selectors>
 inline Simd<Scalar> negate(const Simd<Scalar>& value, std::index_sequence<Selectors...>) {
     static_assert(sizeof...(Selectors) == lanes<Scalar>);
     static_assert(((Selectors < 2) && ...));
-    constexpr std::array<Scalar, lanes<Scalar>> sign{
-        static_cast<Scalar>(Selectors == 1 ? -0.0 : 0.0)...};
-    return hn::Xor(value, hn::LoadU(Tag<Scalar>{}, sign.data()));
+    using U = hwy::MakeUnsigned<Scalar>;
+    constexpr U sign = U{1} << (sizeof(U) * 8 - 1);
+    constexpr std::array<U, lanes<Scalar>> mask{(Selectors ? sign : U{0})...};
+    return hn::Xor(value, hn::BitCast(Tag<Scalar>{}, hn::LoadU(Tag<U>{}, mask.data())));
 }
 
 }  // namespace simd_ops
