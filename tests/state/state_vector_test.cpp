@@ -81,7 +81,7 @@ TYPED_TEST(StateVectorTest, LoadAmplitudes) {
 
 TYPED_TEST(StateVectorTest, LoadUsesStateExecutionSpace) {
     constexpr ExecutionSpace Space = TestFixture::Space;
-    using Exec = internal::SpaceType<Space>;
+    using Exec = scaluq::internal::SpaceType<Space>;
     if constexpr (std::is_same_v<typename Exec::memory_space, Kokkos::HostSpace>) {
         namespace Tools = Kokkos::Tools::Experimental;
         const auto previous = Tools::get_callbacks().begin_parallel_for;
@@ -106,7 +106,8 @@ TYPED_TEST(StateVectorTest, LoadUsesStateExecutionSpace) {
         state.load(amplitudes);
         const auto used_by_load = used;
         used.clear();
-        static_cast<void>(internal::convert_vector_to_view<std::uint64_t, Space>(same_type));
+        static_cast<void>(
+            scaluq::internal::convert_vector_to_view<std::uint64_t, Space>(same_type));
         const auto used_by_same_type = used;
 
         const std::set expected{Tools::DeviceTypeTraits<Exec>::id};
