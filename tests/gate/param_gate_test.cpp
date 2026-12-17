@@ -102,40 +102,69 @@ TYPED_TEST(ParamGateTest, ApplyParamRotationGates) {
         5, &gate::RZ<Prec>, &gate::ParamRZ<Prec>);
 }
 
-template <Precision Prec, ExecutionSpace Space, typename Factory>
-void test_param_gate_json_roundtrip_preserves_control_value(Factory factory) {
-    using ParamGateT = ParamGate<Prec>;
-    using StateVectorT = StateVector<Prec, Space>;
+template <Precision Prec, ExecutionSpace Space>
+void check_param_gate_json_roundtrip(const ParamGate<Prec>& original,
+                                     std::uint64_t n_qubits,
+                                     double param,
+                                     ParamGate<Prec>& restored) {
+    ASSERT_NO_THROW({ restored = Json(original).template get<ParamGate<Prec>>(); });
+    ASSERT_EQ(restored.param_gate_type(), original.param_gate_type());
+    EXPECT_EQ(restored->to_string(), original->to_string());
 
-    const ParamGateT original =
-        factory(0, 1.0, std::vector<std::uint64_t>{5}, std::vector<std::uint64_t>{1});
-    const ParamGateT restored = Json(original).template get<ParamGateT>();
+    if (original.param_gate_type() != ParamGateType::ParamProbabilistic) {
+        EXPECT_EQ(restored->target_qubit_list(), original->target_qubit_list());
+        EXPECT_EQ(restored->control_qubit_list(), original->control_qubit_list());
+        EXPECT_EQ(restored->control_value_list(), original->control_value_list());
+        const auto original_matrix = original->get_matrix(param);
+        const auto restored_matrix = restored->get_matrix(param);
+        ASSERT_EQ(original_matrix.rows(), restored_matrix.rows());
+        ASSERT_EQ(original_matrix.cols(), restored_matrix.cols());
+        for (Eigen::Index r = 0; r < original_matrix.rows(); ++r) {
+            for (Eigen::Index c = 0; c < original_matrix.cols(); ++c) {
+                check_near<Prec>(original_matrix(r, c), restored_matrix(r, c));
+            }
+        }
+    }
 
-    ASSERT_EQ(restored->control_qubit_list(), (std::vector<std::uint64_t>{5}));
-    ASSERT_EQ(restored->control_value_list(), (std::vector<std::uint64_t>{1}));
-
-    StateVectorT state_original(6);
-    StateVectorT state_restored(6);
-    state_original.set_computational_basis(1ULL << 5);
-    state_restored.set_computational_basis(1ULL << 5);
-
-    original->update_quantum_state(state_original, std::numbers::pi);
-    restored->update_quantum_state(state_restored, std::numbers::pi);
+    auto state_original = StateVector<Prec, Space>::Haar_random_state(n_qubits, 42);
+    auto state_restored = state_original.copy();
+    ClassicalRegister cr_original(0);
+    ClassicalRegister cr_restored(0);
+    original->update_quantum_state(state_original, cr_original, param, 123ULL);
+    restored->update_quantum_state(state_restored, cr_restored, param, 123ULL);
 
     const auto amps_original = state_original.get_amplitudes();
     const auto amps_restored = state_restored.get_amplitudes();
     ASSERT_EQ(amps_original.size(), amps_restored.size());
-    for (std::size_t i = 0; i < amps_original.size(); ++i) {
-        check_near<Prec>(amps_original[i], amps_restored[i]);
+    for (std::size_t k = 0; k < amps_original.size(); ++k) {
+        check_near<Prec>(amps_original[k], amps_restored[k]);
     }
 }
 
-TYPED_TEST(ParamGateTest, ParamGateJsonRoundtripPreservesControlValue) {
+TYPED_TEST(ParamGateTest, ParamGateJsonRoundTrip) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
-    test_param_gate_json_roundtrip_preserves_control_value<Prec, Space>(&gate::ParamRX<Prec>);
-    test_param_gate_json_roundtrip_preserves_control_value<Prec, Space>(&gate::ParamRY<Prec>);
-    test_param_gate_json_roundtrip_preserves_control_value<Prec, Space>(&gate::ParamRZ<Prec>);
+
+    ParamGate<Prec> restored;
+    check_param_gate_json_roundtrip<Prec, Space>(
+        gate::ParamRX<Prec>(0, 1.0, {5}, {1}), 6, std::numbers::pi, restored);
+    check_param_gate_json_roundtrip<Prec, Space>(
+        gate::ParamRY<Prec>(0, 1.0, {5}, {1}), 6, std::numbers::pi, restored);
+    check_param_gate_json_roundtrip<Prec, Space>(
+        gate::ParamRZ<Prec>(0, 1.0, {5}, {1}), 6, std::numbers::pi, restored);
+    check_param_gate_json_roundtrip<Prec, Space>(
+        gate::ParamPauliRotation<Prec>(PauliOperator<Prec>("X 0 Z 2"), 0.5, {1, 3}, {1, 0}),
+        4,
+        0.75,
+        restored);
+
+    const ParamGate<Prec> prob_gate = gate::ParamProbabilistic<Prec>(
+        {0.25, 0.75}, {gate::ParamRX<Prec>(0, 0.5), gate::P0<Prec>(0)});
+    ASSERT_NO_FATAL_FAILURE(
+        (check_param_gate_json_roundtrip<Prec, Space>(prob_gate, 2, 0.5, restored)));
+    const auto restored_prob = ParamProbabilisticGate<Prec>(restored);
+    ASSERT_EQ(restored_prob->distribution(), (std::vector<double>{0.25, 0.75}));
+    ASSERT_EQ(restored_prob->gate_list().size(), 2);
 }
 
 TYPED_TEST(ParamGateTest, ParamGateJsonRejectsUnsupportedType) {

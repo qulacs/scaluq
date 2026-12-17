@@ -547,3 +547,55 @@ TYPED_TEST(CircuitTest, OptimizeDoesNotMergeMeasurementGate) {
     EXPECT_EQ(std::get<0>(circuit.get_gate_at(0)).gate_type(), GateType::X);
     EXPECT_EQ(std::get<0>(circuit.get_gate_at(1)).gate_type(), GateType::Measurement);
 }
+
+TYPED_TEST(CircuitTest, CircuitJsonRoundTrip) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+
+    Circuit<Prec> circuit;
+    circuit.add_gate(gate::H<Prec>(0));
+    circuit.add_gate(gate::P0<Prec>(1, {0}, {1}));
+    circuit.add_gate(gate::P1<Prec>(2, {0}, {0}));
+    circuit.add_gate(gate::RZ<Prec>(2, 0.5));
+    circuit.add_gate(gate::Swap<Prec>(0, 3));
+    circuit.add_param_gate(gate::ParamRX<Prec>(1, 0.5, {0}, {1}), "theta");
+    circuit.add_param_gate(gate::ParamPauliRotation<Prec>(PauliOperator<Prec>("X 0 Y 2"), 0.25),
+                           "phi");
+
+    Circuit<Prec> loaded;
+    ASSERT_NO_THROW({ loaded = Json(circuit).template get<Circuit<Prec>>(); });
+    ASSERT_EQ(loaded.n_gates(), circuit.n_gates());
+    EXPECT_EQ(loaded.key_set(), circuit.key_set());
+    EXPECT_EQ(Json(loaded), Json(circuit));
+
+    for (std::uint64_t idx = 0; idx < circuit.n_gates(); ++idx) {
+        EXPECT_EQ(loaded.get_param_key_at(idx), circuit.get_param_key_at(idx));
+        const auto& orig_entry = circuit.get_gate_at(idx);
+        const auto& load_entry = loaded.get_gate_at(idx);
+        ASSERT_EQ(load_entry.index(), orig_entry.index());
+        if (orig_entry.index() == 0) {
+            EXPECT_EQ(std::get<0>(load_entry)->to_string(), std::get<0>(orig_entry)->to_string());
+        } else {
+            EXPECT_EQ(std::get<1>(load_entry).second, std::get<1>(orig_entry).second);
+            EXPECT_EQ(std::get<1>(load_entry).first->to_string(),
+                      std::get<1>(orig_entry).first->to_string());
+        }
+    }
+
+    auto state_original = StateVector<Prec, Space>::Haar_random_state(4, 123);
+    auto state_loaded = state_original.copy();
+    const std::map<std::string, double> params = {{"theta", 0.5}, {"phi", 0.75}};
+    circuit.update_quantum_state(state_original, params);
+    loaded.update_quantum_state(state_loaded, params);
+
+    const auto amps_original = state_original.get_amplitudes();
+    const auto amps_loaded = state_loaded.get_amplitudes();
+    ASSERT_EQ(amps_original.size(), amps_loaded.size());
+    for (std::size_t k = 0; k < amps_original.size(); ++k) {
+        check_near<Prec>(amps_original[k], amps_loaded[k]);
+    }
+
+    Circuit<Prec> conditional_circuit;
+    conditional_circuit.add_conditional_gate(gate::X<Prec>(0), 0, 1);
+    EXPECT_THROW({ (void)Json(conditional_circuit); }, std::runtime_error);
+}

@@ -1085,78 +1085,124 @@ TYPED_TEST(GateTest, ApplyMeasurementGateOnOneState) {
     check_near<Prec>(amplitudes[1], StdComplex{1.0, 0.0});
 }
 
-TYPED_TEST(GateTest, MeasurementGateJsonRoundTrip) {
-    constexpr Precision Prec = TestFixture::Prec;
+template <Precision Prec, ExecutionSpace Space>
+void check_gate_json_roundtrip(const Gate<Prec>& gate,
+                               std::uint64_t n_qubits,
+                               Gate<Prec>& loaded,
+                               std::uint64_t cr_size = 0) {
+    ASSERT_NO_THROW({ loaded = Json(gate).template get<Gate<Prec>>(); });
+    ASSERT_EQ(loaded.gate_type(), gate.gate_type());
+    EXPECT_EQ(loaded->to_string(), gate->to_string());
 
-    Gate<Prec> gate = gate::Measurement<Prec>(0, 3);
-    Gate<Prec> loaded = Json(gate).template get<Gate<Prec>>();
+    const bool is_probabilistic = gate.gate_type() == GateType::Probabilistic;
+    const bool has_matrix = !is_probabilistic && gate.gate_type() != GateType::Measurement;
 
-    ASSERT_EQ(loaded.gate_type(), GateType::Measurement);
-    EXPECT_EQ(MeasurementGate<Prec>(loaded)->classical_bit_index(), 3);
+    if (!is_probabilistic) {
+        EXPECT_EQ(loaded->target_qubit_list(), gate->target_qubit_list());
+        EXPECT_EQ(loaded->control_qubit_list(), gate->control_qubit_list());
+        EXPECT_EQ(loaded->control_value_list(), gate->control_value_list());
+    }
+
+    if (has_matrix) {
+        const auto original_matrix = gate->get_matrix();
+        const auto loaded_matrix = loaded->get_matrix();
+        ASSERT_EQ(original_matrix.rows(), loaded_matrix.rows());
+        ASSERT_EQ(original_matrix.cols(), loaded_matrix.cols());
+        for (Eigen::Index r = 0; r < original_matrix.rows(); ++r) {
+            for (Eigen::Index c = 0; c < original_matrix.cols(); ++c) {
+                check_near<Prec>(original_matrix(r, c), loaded_matrix(r, c));
+            }
+        }
+    }
+
+    auto state_original = StateVector<Prec, Space>::Haar_random_state(n_qubits, 42);
+    auto state_loaded = state_original.copy();
+    ClassicalRegister cr_original(cr_size);
+    ClassicalRegister cr_loaded(cr_size);
+    gate->update_quantum_state(state_original, cr_original, 123ULL);
+    loaded->update_quantum_state(state_loaded, cr_loaded, 123ULL);
+
+    const auto amps_original = state_original.get_amplitudes();
+    const auto amps_loaded = state_loaded.get_amplitudes();
+    ASSERT_EQ(amps_original.size(), amps_loaded.size());
+    for (std::size_t k = 0; k < amps_original.size(); ++k) {
+        check_near<Prec>(amps_original[k], amps_loaded[k]);
+    }
+    for (std::uint64_t k = 0; k < cr_size; ++k) {
+        EXPECT_EQ(cr_original[k], cr_loaded[k]);
+    }
 }
 
-TYPED_TEST(GateTest, UGateJsonRoundTrip) {
+TYPED_TEST(GateTest, GateJsonRoundTrip) {
     constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
 
-    {
-        Gate<Prec> gate = gate::U1<Prec>(0, 0.75, {2}, {1});
-        Gate<Prec> loaded;
-        ASSERT_NO_THROW({ loaded = Json(gate).template get<Gate<Prec>>(); });
-        ASSERT_EQ(loaded.gate_type(), GateType::U1);
-        EXPECT_EQ(loaded->control_qubit_list(), (std::vector<std::uint64_t>{2}));
-        EXPECT_EQ(loaded->control_value_list(), (std::vector<std::uint64_t>{1}));
-        EXPECT_NEAR(U1Gate<Prec>(loaded)->lambda(), 0.75, 1e-12);
-        const auto original_matrix = gate->get_matrix();
-        const auto loaded_matrix = loaded->get_matrix();
-        ASSERT_EQ(original_matrix.rows(), loaded_matrix.rows());
-        ASSERT_EQ(original_matrix.cols(), loaded_matrix.cols());
-        for (Eigen::Index r = 0; r < original_matrix.rows(); ++r) {
-            for (Eigen::Index c = 0; c < original_matrix.cols(); ++c) {
-                check_near<Prec>(original_matrix(r, c), loaded_matrix(r, c));
-            }
-        }
+    Gate<Prec> loaded;
+    const std::vector<Gate<Prec>> matrix_gates = {
+        gate::I<Prec>(),
+        gate::GlobalPhase<Prec>(0.5, {1}, {0}),
+        gate::X<Prec>(0, {1}, {1}),
+        gate::Y<Prec>(0, {1}, {0}),
+        gate::Z<Prec>(0, {1, 2}, {1, 0}),
+        gate::H<Prec>(0, {2}, {1}),
+        gate::S<Prec>(0, {1}, {1}),
+        gate::Sdag<Prec>(0, {1}, {0}),
+        gate::T<Prec>(0, {2}, {1}),
+        gate::Tdag<Prec>(0, {2}, {0}),
+        gate::SqrtX<Prec>(0, {1}, {1}),
+        gate::SqrtXdag<Prec>(0, {1}, {0}),
+        gate::SqrtY<Prec>(0, {2}, {1}),
+        gate::SqrtYdag<Prec>(0, {2}, {0}),
+        gate::P0<Prec>(0),
+        gate::P0<Prec>(1, {0, 2}, {0, 1}),
+        gate::P1<Prec>(0),
+        gate::P1<Prec>(1, {0, 2}, {1, 0}),
+        gate::RX<Prec>(0, 0.5, {1}, {1}),
+        gate::RY<Prec>(0, -0.25, {1}, {0}),
+        gate::RZ<Prec>(0, 0.75, {1, 2}, {1, 0}),
+        gate::Swap<Prec>(0, 2, {1}, {1}),
+        gate::Ecr<Prec>(0, 2, {1}, {0}),
+        gate::Permutation<Prec, Space>({1, 2, 0}),
+        gate::Pauli<Prec>(PauliOperator<Prec>("X 0 Y 2"), {1}, {1}),
+        gate::PauliRotation<Prec>(PauliOperator<Prec>("Z 0 X 2"), 0.5, {1}, {0}),
+    };
+    for (const auto& gate : matrix_gates) {
+        check_gate_json_roundtrip<Prec, Space>(gate, 3, loaded);
     }
 
-    {
-        Gate<Prec> gate = gate::U2<Prec>(1, 0.25, 0.75, {3}, {1});
-        Gate<Prec> loaded;
-        ASSERT_NO_THROW({ loaded = Json(gate).template get<Gate<Prec>>(); });
-        ASSERT_EQ(loaded.gate_type(), GateType::U2);
-        EXPECT_EQ(loaded->control_qubit_list(), (std::vector<std::uint64_t>{3}));
-        EXPECT_EQ(loaded->control_value_list(), (std::vector<std::uint64_t>{1}));
-        EXPECT_NEAR(U2Gate<Prec>(loaded)->phi(), 0.25, 1e-12);
-        EXPECT_NEAR(U2Gate<Prec>(loaded)->lambda(), 0.75, 1e-12);
-        const auto original_matrix = gate->get_matrix();
-        const auto loaded_matrix = loaded->get_matrix();
-        ASSERT_EQ(original_matrix.rows(), loaded_matrix.rows());
-        ASSERT_EQ(original_matrix.cols(), loaded_matrix.cols());
-        for (Eigen::Index r = 0; r < original_matrix.rows(); ++r) {
-            for (Eigen::Index c = 0; c < original_matrix.cols(); ++c) {
-                check_near<Prec>(original_matrix(r, c), loaded_matrix(r, c));
-            }
-        }
-    }
+    ASSERT_NO_FATAL_FAILURE(
+        (check_gate_json_roundtrip<Prec, Space>(gate::U1<Prec>(0, 0.75, {2}, {1}), 5, loaded)));
+    EXPECT_NEAR(U1Gate<Prec>(loaded)->lambda(), 0.75, 1e-12);
 
-    {
-        Gate<Prec> gate = gate::U3<Prec>(2, 0.5, 0.25, 0.75, {4}, {1});
-        Gate<Prec> loaded;
-        ASSERT_NO_THROW({ loaded = Json(gate).template get<Gate<Prec>>(); });
-        ASSERT_EQ(loaded.gate_type(), GateType::U3);
-        EXPECT_EQ(loaded->control_qubit_list(), (std::vector<std::uint64_t>{4}));
-        EXPECT_EQ(loaded->control_value_list(), (std::vector<std::uint64_t>{1}));
-        EXPECT_NEAR(U3Gate<Prec>(loaded)->theta(), 0.5, 1e-12);
-        EXPECT_NEAR(U3Gate<Prec>(loaded)->phi(), 0.25, 1e-12);
-        EXPECT_NEAR(U3Gate<Prec>(loaded)->lambda(), 0.75, 1e-12);
-        const auto original_matrix = gate->get_matrix();
-        const auto loaded_matrix = loaded->get_matrix();
-        ASSERT_EQ(original_matrix.rows(), loaded_matrix.rows());
-        ASSERT_EQ(original_matrix.cols(), loaded_matrix.cols());
-        for (Eigen::Index r = 0; r < original_matrix.rows(); ++r) {
-            for (Eigen::Index c = 0; c < original_matrix.cols(); ++c) {
-                check_near<Prec>(original_matrix(r, c), loaded_matrix(r, c));
-            }
-        }
-    }
+    ASSERT_NO_FATAL_FAILURE((check_gate_json_roundtrip<Prec, Space>(
+        gate::U2<Prec>(1, 0.25, 0.75, {3}, {1}), 5, loaded)));
+    EXPECT_NEAR(U2Gate<Prec>(loaded)->phi(), 0.25, 1e-12);
+    EXPECT_NEAR(U2Gate<Prec>(loaded)->lambda(), 0.75, 1e-12);
+
+    ASSERT_NO_FATAL_FAILURE((check_gate_json_roundtrip<Prec, Space>(
+        gate::U3<Prec>(2, 0.5, 0.25, 0.75, {4}, {1}), 5, loaded)));
+    EXPECT_NEAR(U3Gate<Prec>(loaded)->theta(), 0.5, 1e-12);
+    EXPECT_NEAR(U3Gate<Prec>(loaded)->phi(), 0.25, 1e-12);
+    EXPECT_NEAR(U3Gate<Prec>(loaded)->lambda(), 0.75, 1e-12);
+
+    ASSERT_NO_FATAL_FAILURE(
+        (check_gate_json_roundtrip<Prec, Space>(gate::Measurement<Prec>(0, 3), 2, loaded, 4)));
+    EXPECT_EQ(MeasurementGate<Prec>(loaded)->classical_bit_index(), 3);
+    EXPECT_FALSE(MeasurementGate<Prec>(loaded)->reset());
+
+    ASSERT_NO_FATAL_FAILURE((
+        check_gate_json_roundtrip<Prec, Space>(gate::Measurement<Prec>(1, 2, true), 2, loaded, 4)));
+    EXPECT_EQ(MeasurementGate<Prec>(loaded)->classical_bit_index(), 2);
+    EXPECT_TRUE(MeasurementGate<Prec>(loaded)->reset());
+
+    const Gate<Prec> prob_gate =
+        gate::Probabilistic<Prec>({0.25, 0.75}, {gate::P0<Prec>(0), gate::X<Prec>(0)});
+    ASSERT_NO_FATAL_FAILURE((check_gate_json_roundtrip<Prec, Space>(prob_gate, 2, loaded)));
+    const auto loaded_prob = ProbabilisticGate<Prec>(loaded);
+    ASSERT_EQ(loaded_prob->distribution(), (std::vector<double>{0.25, 0.75}));
+    ASSERT_EQ(loaded_prob->gate_list().size(), 2);
+    EXPECT_EQ(loaded_prob->gate_list()[0].gate_type(), GateType::P0);
+    EXPECT_EQ(loaded_prob->gate_list()[1].gate_type(), GateType::X);
 }
 
 TYPED_TEST(GateTest, GateJsonRejectsUnsupportedType) {
