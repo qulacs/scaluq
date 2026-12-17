@@ -54,8 +54,8 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
     constexpr auto lanes = Simd::complex_lanes;
     constexpr std::uint64_t lane_targets = (0ULL | ... | (1ULL << Bits));
     constexpr std::size_t K = 1ULL << sizeof...(Bits);
-    // Two vectors per split sum. Keep at most eight accumulator registers live on AVX2.
-    constexpr std::size_t streams = K >= 4 ? 4 : 2;
+    // Two split sums per row leave registers for coefficient selection on AVX2.
+    constexpr std::size_t streams = 2;
     // outer_dim is a power of two. The single-row fallback also covers a lone column.
     constexpr std::size_t unroll = K == 1 && RowBlock > 1 ? 2 : 1;
     const auto outer_targets = target_mask ^ lane_targets;
@@ -107,7 +107,8 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
                                     constexpr auto mask = dense_lane_xor<Xor, Bits...>();
                                     value = v.template permute_complex_lanes_xor<mask>();
                                 }
-                                constexpr auto stream = (Col * K + Xor) % streams;
+                                // Group adjacent XORs so their partial sums have short lifetimes.
+                                constexpr auto stream = K == 1 ? Col : Xor * streams / K;
                                 dense_for<RowBlock>([&]<std::size_t Row>() {
                                     const auto coef = dense_coef<typename Simd::Coef, Xor>(
                                         matrix, (r + Row) * K, (c + Col) * K, bits);
@@ -121,10 +122,7 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
                             basis | insert_zero_at_mask_positions(r + Row, outer_mask);
                         auto* dst = &state.at_unsafe(index);
                         const auto& a = sums[Row];
-                        if constexpr (streams == 2)
-                            (a[0] + a[1]).finish().store_aligned(dst);
-                        else
-                            ((a[0] + a[1]) + (a[2] + a[3])).finish().store_aligned(dst);
+                        (a[0] + a[1]).finish().store_aligned(dst);
                     });
                 });
             team.team_barrier();

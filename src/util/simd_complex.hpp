@@ -70,11 +70,14 @@ class SimdComplex {
     Simd _data;
 
     static Scalar convert(Float<P> value) {
-        // Only native F16 computes in a 16-bit Highway type. Both promoted formats
-        // convert the state scalar directly to float, including BF16 coefficients.
         if constexpr (std::is_same_v<Scalar, hwy::float16_t>)
             return hwy::float16_t::FromBits(std::bit_cast<std::uint16_t>(value));
-        else
+        else if constexpr (P == Precision::BF16) {
+            // BF16 stores the high 16 bits of float. Widen inline so conversion calls
+            // do not spill the live SIMD accumulators on GCC.
+            const auto bits = static_cast<std::uint32_t>(std::bit_cast<std::uint16_t>(value));
+            return std::bit_cast<float>(bits << 16);
+        } else
             return static_cast<Scalar>(value);
     }
 
