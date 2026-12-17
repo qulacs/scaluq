@@ -3,14 +3,15 @@
 #include <array>
 #include <cstddef>
 #include <scaluq/type/floating_point.hpp>
+#include <type_traits>
 #include <utility>
 
 // Highway is host-only, so offload toolchains (CUDA/HIP/SYCL) disable it across both host and
 // device passes to avoid cross-execution-space calls and pass divergence. SCALUQ_HAS_HOST_SIMD
 // marks CPU builds that have a native vector unit; everywhere else the gate kernels use their
 // scalar implementations.
-#if !defined(SCALUQ_STATIC_ANALYSIS) && !defined(__CUDACC__) && !defined(__HIP__) && \
-    !defined(SYCL_LANGUAGE_VERSION)
+#if !defined(SCALUQ_STATIC_ANALYSIS) && !defined(SCALUQ_USE_DEVICE) && !defined(__CUDACC__) && \
+    !defined(__HIP__) && !defined(SYCL_LANGUAGE_VERSION)
 
 // Static dispatch from headers alone: no libhwy symbols are referenced, even by debug assertions.
 #define HWY_HEADER_ONLY
@@ -54,6 +55,10 @@ struct SimdTraits<Precision::F32> : SimdTypes<float> {};
 template <>
 struct SimdTraits<Precision::F16>
     : SimdTypes<hwy::float16_t, std::conditional_t<HWY_HAVE_FLOAT16, hwy::float16_t, float>> {};
+#endif
+#ifdef SCALUQ_BFLOAT16
+template <>
+struct SimdTraits<Precision::BF16> : SimdTypes<hwy::bfloat16_t, float> {};
 #endif
 
 namespace simd_ops {

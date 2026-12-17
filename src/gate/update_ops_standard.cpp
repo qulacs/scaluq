@@ -1,6 +1,5 @@
 #include "update_ops.hpp"
-#include "update_ops_matrix_2x2.hpp"
-#include "update_ops_matrix_4x4.hpp"
+#include "update_ops_matrix_fixed.hpp"
 
 namespace scaluq::internal {
 
@@ -231,7 +230,7 @@ void ecr_gate(std::uint64_t physical_target_mask,
                                                 {{zero, plus_i, zero, real}},
                                                 {{minus_i, zero, real, zero}}}};
         // clang-format off
-        two_target_dense_matrix_gate<
+        fixed_dense_matrix_gate<
             CoefKind::Zero, CoefKind::Real, CoefKind::Zero, CoefKind::Imag,
             CoefKind::Real, CoefKind::Zero, CoefKind::Imag, CoefKind::Zero,
             CoefKind::Zero, CoefKind::Imag, CoefKind::Zero, CoefKind::Real,
@@ -244,7 +243,7 @@ void ecr_gate(std::uint64_t physical_target_mask,
                                                 {{real, minus_i, zero, zero}},
                                                 {{minus_i, real, zero, zero}}}};
         // clang-format off
-        two_target_dense_matrix_gate<
+        fixed_dense_matrix_gate<
             CoefKind::Zero, CoefKind::Zero, CoefKind::Real, CoefKind::Imag,
             CoefKind::Zero, CoefKind::Zero, CoefKind::Imag, CoefKind::Real,
             CoefKind::Real, CoefKind::Imag, CoefKind::Zero, CoefKind::Zero,

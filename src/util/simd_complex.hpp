@@ -16,9 +16,6 @@ namespace scaluq::internal {
 template <Precision P>
 class SimdComplex;
 
-template <Precision P, CoefKind Kind>
-using SimdCoef = CoefFor<SimdComplex<P>, Kind>;
-
 // Visit set bits from low to high. Stop at the gate arity so impossible
 // target combinations never instantiate a kernel.
 template <std::size_t MaxBits,
@@ -73,7 +70,9 @@ class SimdComplex {
     Simd _data;
 
     static Scalar convert(Float<P> value) {
-        if constexpr (sizeof(Scalar) == 2)
+        // Only native F16 computes in a 16-bit Highway type. Both promoted formats
+        // convert the state scalar directly to float, including BF16 coefficients.
+        if constexpr (std::is_same_v<Scalar, hwy::float16_t>)
             return hwy::float16_t::FromBits(std::bit_cast<std::uint16_t>(value));
         else
             return static_cast<Scalar>(value);
@@ -134,10 +133,6 @@ public:
         static Coef splat(const Complex<P>& coef) {
             return Coef(broadcast(convert(coef.real())), broadcast(convert(coef.imag())));
         }
-        template <std::size_t Bit>
-        static Coef select_complex_lane_bit(const Complex<P>& zero, const Complex<P>& one) {
-            return select_complex_lane_bits<Bit>({zero, one});
-        }
         template <std::size_t... Bits>
         static Coef select_complex_lane_bits(const LaneCoefs<Bits...>& coefs) {
             return Coef(select<false, Bits...>(coefs), select<true, Bits...>(coefs));
@@ -163,10 +158,6 @@ public:
         static RCoef splat(const Complex<P>& coef) {
             return RCoef(broadcast(convert(coef.real())));
         }
-        template <std::size_t Bit>
-        static RCoef select_complex_lane_bit(const Complex<P>& zero, const Complex<P>& one) {
-            return select_complex_lane_bits<Bit>({zero, one});
-        }
         template <std::size_t... Bits>
         static RCoef select_complex_lane_bits(const LaneCoefs<Bits...>& coefs) {
             return RCoef(select<false, Bits...>(coefs));
@@ -190,10 +181,6 @@ public:
         static ICoef splat(const Complex<P>& coef) {
             return ICoef(broadcast(convert(coef.imag())));
         }
-        template <std::size_t Bit>
-        static ICoef select_complex_lane_bit(const Complex<P>& zero, const Complex<P>& one) {
-            return select_complex_lane_bits<Bit>({zero, one});
-        }
         template <std::size_t... Bits>
         static ICoef select_complex_lane_bits(const LaneCoefs<Bits...>& coefs) {
             return ICoef(select<true, Bits...>(coefs));
@@ -216,10 +203,6 @@ public:
     class ZeroCoef {
     public:
         static ZeroCoef splat(const Complex<P>&) { return {}; }
-        template <std::size_t Bit>
-        static ZeroCoef select_complex_lane_bit(const Complex<P>&, const Complex<P>&) {
-            return {};
-        }
         template <std::size_t... Bits>
         static ZeroCoef select_complex_lane_bits(const LaneCoefs<Bits...>&) {
             return {};
@@ -235,10 +218,6 @@ public:
     class OneCoef {
     public:
         static OneCoef splat(const Complex<P>&) { return {}; }
-        template <std::size_t Bit>
-        static OneCoef select_complex_lane_bit(const Complex<P>&, const Complex<P>&) {
-            return {};
-        }
         template <std::size_t... Bits>
         static OneCoef select_complex_lane_bits(const LaneCoefs<Bits...>&) {
             return {};
@@ -408,16 +387,18 @@ struct MatrixRow;
 
 template <std::size_t... I, typename... Coefs>
 struct MatrixRow<std::index_sequence<I...>, Coefs...> : MatrixEntry<I, Coefs>... {
-    template <bool High, typename Packet>
+    template <bool AllTargetsOuter, typename Packet>
     KOKKOS_FORCEINLINE_FUNCTION auto dot(const Kokkos::Array<Packet, sizeof...(I)>& values) const {
         // Direct FMA shares both input shuffles across the two general F32 rows.
-        if constexpr (High && sizeof...(I) == 2 &&
+        // Promoted halves also compute in float but keep the split dot product's rounding order.
+        if constexpr (AllTargetsOuter && sizeof...(I) == 2 &&
                       std::is_same_v<Packet, SimdComplex<Precision::F32>> &&
                       (std::is_same_v<Coefs, typename Packet::Coef> && ...)) {
             using C = typename Packet::Coef;
             return MatrixEntry<1, C>::coef.fma(values[1], MatrixEntry<0, C>::coef * values[0]);
+        } else {
+            return Packet::dot_row(values, MatrixEntry<I, Coefs>::coef...);
         }
-        return Packet::dot_row(values, MatrixEntry<I, Coefs>::coef...);
     }
 };
 
@@ -439,58 +420,56 @@ struct PreparedMatrix<std::index_sequence<I...>, Rows...> : MatrixEntry<I, Rows>
 
 template <std::size_t N, CoefKind... Kinds>
 struct MatrixRows {
-    static_assert(sizeof...(Kinds) == N * N);
-    static constexpr std::array<CoefKind, N * N> kinds{Kinds...};
+    static constexpr std::size_t dimension = N;
+    // An unannotated matrix has general complex coefficients everywhere.
+    static_assert(sizeof...(Kinds) == 0 || sizeof...(Kinds) == N * N);
+    static constexpr auto kinds = [] {
+        std::array<CoefKind, N * N> result{Kinds...};
+        if constexpr (sizeof...(Kinds) == 0) result.fill(CoefKind::General);
+        return result;
+    }();
 
     // Each lane XORs its in-register target bits into both the row and column.
-    template <typename Packet, std::size_t Row, std::size_t... Bits>
-    struct RowMaker {
-        template <std::size_t Col, typename Matrix, std::size_t... Lanes>
-        KOKKOS_INLINE_FUNCTION static auto entry(const Matrix& m, std::index_sequence<Lanes...>) {
+    template <typename Packet, std::size_t... Bits>
+    struct Preparation {
+        static constexpr std::size_t step = 1ULL << sizeof...(Bits);
+        static_assert(N % step == 0);
+
+        template <std::size_t Row, std::size_t Col, typename Matrix, std::size_t... Lanes>
+        static auto entry(const Matrix& m, std::index_sequence<Lanes...>) {
             if constexpr (sizeof...(Bits) == 0) {
-                constexpr CoefKind kind = kinds[Row * N + Col];
+                constexpr auto kind = kinds[Row * N + Col];
                 return CoefFor<Packet, kind>::splat(m[Row][Col]);
             } else {
-                constexpr CoefKind kind =
-                    common_coef_kind(kinds[(Row ^ Lanes) * N + (Col ^ Lanes)]...);
+                constexpr auto kind = common_coef_kind(kinds[(Row ^ Lanes) * N + (Col ^ Lanes)]...);
                 return CoefFor<Packet, kind>::template select_complex_lane_bits<Bits...>(
                     {m[Row ^ Lanes][Col ^ Lanes]...});
             }
         }
 
-        template <typename Matrix, std::size_t... I>
-        KOKKOS_INLINE_FUNCTION static auto make_cols(const Matrix& m,
-                                                     std::index_sequence<I...> columns) {
-            using Lanes = std::make_index_sequence<1ULL << sizeof...(Bits)>;
-            return MatrixRow<decltype(columns),
-                             decltype(RowMaker::template entry<I>(m, Lanes{}))...>{
-                {RowMaker::template entry<I>(m, Lanes{})}...};
+        template <std::size_t Row, typename Matrix, std::size_t... Cols>
+        static auto row(const Matrix& m, std::index_sequence<Cols...> columns) {
+            using Lanes = std::make_index_sequence<step>;
+            return MatrixRow<decltype(columns), decltype(entry<Row, Cols>(m, Lanes{}))...>{
+                {entry<Row, Cols>(m, Lanes{})}...};
         }
 
-        template <typename Matrix>
-        KOKKOS_INLINE_FUNCTION auto operator()(const Matrix& m) const {
-            return make_cols(m, std::make_index_sequence<N>{});
-        }
-    };
-
-    template <typename Packet, std::size_t... Bits>
-    struct Preparer {
-        static constexpr std::size_t step = 1ULL << sizeof...(Bits);
-        static_assert(N % step == 0);
         template <typename Matrix, std::size_t... I>
-        KOKKOS_INLINE_FUNCTION static auto make(const Matrix& m, std::index_sequence<I...>) {
+        static auto make(const Matrix& m, std::index_sequence<I...>) {
+            using Columns = std::make_index_sequence<N>;
             return PreparedMatrix<std::index_sequence<(I * step)...>,
-                                  decltype(RowMaker<Packet, I * step, Bits...>{}(m))...>{
-                {RowMaker<Packet, I * step, Bits...>{}(m)}...};
+                                  decltype(row<I * step>(m, Columns{}))...>{
+                {row<I * step>(m, Columns{})}...};
         }
+
         template <typename Matrix>
-        KOKKOS_INLINE_FUNCTION auto operator()(const Matrix& m) const {
+        auto operator()(const Matrix& m) const {
             return make(m, std::make_index_sequence<N / step>{});
         }
     };
 
     template <typename Packet, std::size_t... Bits>
-    static constexpr Preparer<Packet, Bits...> prepare{};
+    static constexpr Preparation<Packet, Bits...> prepare{};
 };
 
 }  // namespace scaluq::internal

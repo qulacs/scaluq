@@ -1,0 +1,125 @@
+#pragma once
+
+#include "update_ops.hpp"
+
+namespace scaluq::internal {
+
+// The low matrix-index bits select lanes within a packet. The remaining bits
+// select packets in memory. A scalar packet has no in-lane targets.
+template <typename Rows, typename Packet, std::size_t... Bits>
+struct FixedMatrixKernel {
+    static constexpr std::size_t n = Rows::dimension;
+    static constexpr std::size_t step = 1ULL << sizeof...(Bits);
+    static constexpr std::size_t packets = n / step;
+    static constexpr std::size_t lanes = Packet::complex_lanes;
+    static_assert(n == 2 || n == 4 || n == 8);
+    static_assert(step <= n && (((1ULL << Bits) < lanes) && ...));
+
+    // Expand a column's low bits into the corresponding lane permutation.
+    template <std::size_t Col>
+    KOKKOS_FORCEINLINE_FUNCTION static Packet column(const Kokkos::Array<Packet, packets>& input) {
+        const auto& value = input[Col / step];
+        if constexpr (Col % step == 0) {
+            return value;
+        } else {
+            constexpr auto mask = [] {
+                std::size_t result = 0;
+                std::size_t position = 0;
+                ((result |= ((Col >> position++) & 1ULL) << Bits), ...);
+                return result;
+            }();
+            return value.template permute_complex_lanes_xor<mask>();
+        }
+    }
+
+    // Capture only one mask per outer target. The first mask sets the controls.
+    static constexpr std::size_t outer_bits = std::countr_zero(packets);
+    using Masks = Kokkos::Array<std::uint64_t, 1 + outer_bits>;
+
+    template <std::size_t I, std::size_t... J>
+    KOKKOS_FORCEINLINE_FUNCTION static std::uint64_t packet_offset(
+        [[maybe_unused]] const Masks& masks, std::index_sequence<J...>) {
+        return (0ULL | ... | ((I & (1ULL << J)) ? masks[J + 1] : 0ULL));
+    }
+
+    // With no lane targets the loaded packets already are the full row input.
+    template <std::size_t... Cols>
+    KOKKOS_FORCEINLINE_FUNCTION static decltype(auto) columns(
+        const Kokkos::Array<Packet, packets>& input, std::index_sequence<Cols...>) {
+        if constexpr (step == 1)
+            return input;
+        else
+            return Kokkos::Array<Packet, n>{column<Cols>(input)...};
+    }
+
+    template <typename State, typename Prepared, std::size_t... I>
+    KOKKOS_FORCEINLINE_FUNCTION static void apply(const State& state,
+                                                  std::uint64_t base,
+                                                  const Masks& masks,
+                                                  const Prepared& prepared,
+                                                  std::index_sequence<I...>) {
+        using OuterBits = std::make_index_sequence<outer_bits>;
+        const Kokkos::Array<std::uint64_t, packets> basis{
+            (base | packet_offset<I>(masks, OuterBits{}))...};
+        // Load all inputs before the first in-place store. Each packet supplies
+        // step columns, paired with the lane-selected coefficients of one row.
+        const Kokkos::Array<Packet, packets> input{
+            Packet::load_aligned(&state.at_unsafe(basis[I]))...};
+        const auto& values = columns(input, std::make_index_sequence<n>{});
+        (prepared.template dot<I * step>(values).store_aligned(&state.at_unsafe(basis[I])), ...);
+    }
+
+    template <UpdatableStateVector State>
+    static void run(std::uint64_t target_mask,
+                    std::uint64_t control_mask,
+                    std::uint64_t control_value_mask,
+                    const FixedMatrix<State::prec, n>& matrix,
+                    State& state) {
+        constexpr std::uint64_t lane_targets = (0ULL | ... | (1ULL << Bits));
+        std::uint64_t outer_targets = packets == 1 ? 0 : target_mask ^ lane_targets;
+        const auto skip_mask = outer_targets | control_mask;
+        Masks masks{control_value_mask};
+        for (std::size_t i = 1; i <= outer_bits; ++i) {
+            masks[i] = i == outer_bits ? outer_targets : outer_targets & -outer_targets;
+            outer_targets &= outer_targets - 1;
+        }
+        const auto prepared = Rows::template prepare<Packet, Bits...>(matrix);
+        const auto blocks = (state.flat_dim() >> std::popcount(skip_mask)) / lanes;
+        constexpr auto label = n == 2   ? "dense_matrix_gate_2x2"
+                               : n == 4 ? "dense_matrix_gate_4x4"
+                                        : "dense_matrix_gate_8x8";
+        Kokkos::parallel_for(
+            label,
+            Kokkos::RangePolicy<SpaceType<State::space>>(0, blocks),
+            KOKKOS_LAMBDA(std::uint64_t g) {
+                const auto base = insert_zero_at_mask_positions(g * lanes, skip_mask) | masks[0];
+                apply(state, base, masks, prepared, std::make_index_sequence<packets>{});
+            });
+    }
+};
+
+template <CoefKind... Kinds, UpdatableStateVector State, std::size_t N>
+void fixed_dense_matrix_gate(std::uint64_t target_mask,
+                             std::uint64_t control_mask,
+                             std::uint64_t control_value_mask,
+                             const FixedMatrix<State::prec, N>& matrix,
+                             State& state) {
+    using Rows = MatrixRows<N, Kinds...>;
+#ifdef SCALUQ_HAS_HOST_SIMD
+    if constexpr (supports_gate_simd<State>) {
+        using Packet = SimdComplex<State::prec>;
+        if (can_use_gate_simd(control_mask, state)) {
+            dispatch_inlane_targets<std::countr_zero(N), Packet::complex_lanes>(
+                target_mask, [&]<std::size_t... Bits>(std::index_sequence<Bits...>) {
+                    FixedMatrixKernel<Rows, Packet, Bits...>::run(
+                        target_mask, control_mask, control_value_mask, matrix, state);
+                });
+            return;
+        }
+    }
+#endif
+    FixedMatrixKernel<Rows, Complex<State::prec>>::run(
+        target_mask, control_mask, control_value_mask, matrix, state);
+}
+
+}  // namespace scaluq::internal

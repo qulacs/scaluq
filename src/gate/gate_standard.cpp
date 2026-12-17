@@ -3,7 +3,7 @@
 
 #include "update_ops.hpp"
 #include "update_ops_matrix_1x1.hpp"
-#include "update_ops_matrix_2x2.hpp"
+#include "update_ops_matrix_fixed.hpp"
 
 namespace scaluq::internal {
 template <Precision Prec>

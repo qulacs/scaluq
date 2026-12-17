@@ -2,6 +2,22 @@
 
 #include "../../src/util/simd_complex.hpp"
 
+namespace {
+using scaluq::internal::CoefKind;
+using scaluq::internal::common_coef_kind;
+
+using enum CoefKind;
+static_assert(common_coef_kind(Zero, Zero) == Zero);
+static_assert(common_coef_kind(One, One, One, One) == One);
+static_assert(common_coef_kind(Zero, One, Real, Zero) == Real);
+static_assert(common_coef_kind(Zero, Imag, Zero, Imag, Imag, Zero, Zero, Zero) == Imag);
+// clang-format off
+static_assert(common_coef_kind(Zero, Zero, Zero, Imag, Zero, Zero, Zero, Zero,
+                               Zero, Zero, Zero, Zero, Zero, Zero, Zero, One) == General);
+// clang-format on
+static_assert(common_coef_kind(General, Zero) == General);
+}  // namespace
+
 #ifdef SCALUQ_HAS_HOST_SIMD
 
 #include <array>
@@ -20,10 +36,11 @@ static_assert(HWY_MAX_BYTES >= 32);
 
 namespace {
 using scaluq::Precision;
-using scaluq::internal::CoefKind;
 using scaluq::internal::Complex;
-using scaluq::internal::SimdCoef;
 using scaluq::internal::SimdComplex;
+template <Precision P, CoefKind Kind>
+using SimdCoef = scaluq::internal::CoefFor<SimdComplex<P>, Kind>;
+
 namespace hn = scaluq::internal::hn;
 namespace simd_ops = scaluq::internal::simd_ops;
 
@@ -114,18 +131,16 @@ TYPED_TEST(SimdOpsTest, NegationPreservesSignedZeroAndNaNPayloads) {
     }(std::make_index_sequence<lanes>{});
 }
 
-// The SimdComplex tests compare against Complex. All operands are small multiples of 1/4, so every
-// result is exact whether or not the target fuses multiply-add.
 template <Precision P>
 using Values = std::array<Complex<P>, SimdComplex<P>::complex_lanes>;
 
 template <Precision P>
 Complex<P> make_complex(std::size_t index) {
-    // Bound the products and eight-term sums to exact binary16 values.
-    if constexpr (P == Precision::F16) {
-        return Complex<P>(0.25 * (index % 16) - 1.75, 0.75 - 0.25 * (index % 8));
-    }
-    return Complex<P>(0.5 * index - 1.25, 0.75 - 0.25 * index);
+    // Distinguish all lanes and keep eight-term dot products exact in the
+    // scalar reference. BF16 sums are bounded by 256 multiples of 1/16.
+    constexpr std::size_t period = P == Precision::BF16 ? 8 : 16;
+    constexpr double bound = period / 8.;
+    return Complex<P>(0.25 * (index % period) - bound, bound - 0.25 * ((3 * index + 1) % period));
 }
 
 template <Precision P>
@@ -154,8 +169,12 @@ Values<P> store(const Value& value) {
 template <Precision P>
 void expect_equal(const Values<P>& actual, const Values<P>& expected) {
     for (std::size_t lane = 0; lane < actual.size(); ++lane) {
-        EXPECT_EQ(actual[lane].real(), expected[lane].real()) << "lane=" << lane;
-        EXPECT_EQ(actual[lane].imag(), expected[lane].imag()) << "lane=" << lane;
+        EXPECT_EQ(static_cast<double>(actual[lane].real()),
+                  static_cast<double>(expected[lane].real()))
+            << "lane=" << lane;
+        EXPECT_EQ(static_cast<double>(actual[lane].imag()),
+                  static_cast<double>(expected[lane].imag()))
+            << "lane=" << lane;
     }
 }
 
@@ -163,6 +182,9 @@ template <typename Check>
 void for_each_precision([[maybe_unused]] Check check) {
 #ifdef SCALUQ_FLOAT16
     check.template operator()<Precision::F16>();
+#endif
+#ifdef SCALUQ_BFLOAT16
+    check.template operator()<Precision::BF16>();
 #endif
 #ifdef SCALUQ_FLOAT32
     check.template operator()<Precision::F32>();
@@ -216,7 +238,6 @@ void check_dot_row() {
 }
 
 TEST(SimdComplexTest, DotRow) {
-    using enum CoefKind;
     for_each_precision([]<Precision P>() {
         check_dot_row<P, Zero, Zero>();
         check_dot_row<P, Zero, One>();
@@ -268,11 +289,6 @@ void check_lane_selection() {
             return Coef::template select_complex_lane_bits<Bits...>({make_complex<P>(I)...});
         }(std::make_index_sequence<(std::size_t{1} << sizeof...(Bits))>{});
         check_coef<P, Kind>(coef, lane_coefs);
-        if constexpr (sizeof...(Bits) == 1) {
-            check_coef<P, Kind>(Coef::template select_complex_lane_bit<Bits...>(make_complex<P>(0),
-                                                                                make_complex<P>(1)),
-                                lane_coefs);
-        }
     }
 }
 
@@ -324,20 +340,44 @@ TEST(SimdComplexTest, LaneSelectedCoefficients) {
 #ifdef SCALUQ_FLOAT16
 static_assert(SimdComplex<Precision::F16>::complex_lanes ==
               HWY_MAX_BYTES / (HWY_HAVE_FLOAT16 ? 4 : 8));
+#endif
+#ifdef SCALUQ_BFLOAT16
+static_assert(SimdComplex<Precision::BF16>::complex_lanes == HWY_MAX_BYTES / 8);
 
-#if !HWY_HAVE_FLOAT16
-TEST(SimdComplexTest, PromotedHalfRoundsOnlyOnStore) {
-    constexpr auto p = Precision::F16;
+TEST(SimdComplexTest, BFloat16Conversion) {
+    constexpr auto p = Precision::BF16;
     using Packet = SimdComplex<p>;
-    Values<p> large, small;
-    large.fill(Complex<p>(2048, -2048));
-    small.fill(Complex<p>(1, -1));
-    const auto sum = load<p>(large) + load<p>(small);
-    const auto minus_one = Packet::RCoef::splat(Complex<p>(-1));
-    expect_equal<p>(store<p>(minus_one.fma(load<p>(large), sum)), small);
+    // Both components lie halfway between BF16 values after the addition.
+    // The real part rounds toward zero and the imaginary part away from zero.
+    Values<p> base, delta, expected;
+    base.fill(Complex<p>(1, -1 - 1. / 128));
+    delta.fill(Complex<p>(1. / 256, -1. / 256));
+    expected.fill(Complex<p>(1, -1 - 2. / 128));
+    expect_equal<p>(store<p>(load<p>(base) + load<p>(delta)), expected);
+
+    // Exercise the same promotion through a scalar coefficient with an exponent
+    // outside the binary16 range.
+    Values<p> input;
+    input.fill(Complex<p>(0x1p-32, 0x1p-32));
+    const auto coef = Packet::Coef::splat(Complex<p>(0x1p32, -0x1p32));
+    expected.fill(Complex<p>(2, 0));
+    expect_equal<p>(store<p>(coef * load<p>(input)), expected);
 }
 #endif
-#endif
+
+TEST(SimdComplexTest, PromotedHalfRoundsOnlyOnStore) {
+    for_each_precision([]<Precision P>() {
+        if constexpr (P == Precision::BF16 || (P == Precision::F16 && !HWY_HAVE_FLOAT16)) {
+            using Packet = SimdComplex<P>;
+            Values<P> large, small;
+            large.fill(Complex<P>(2048, -2048));
+            small.fill(Complex<P>(1, -1));
+            const auto sum = load<P>(large) + load<P>(small);
+            const auto minus_one = Packet::RCoef::splat(Complex<P>(-1));
+            expect_equal<P>(store<P>(minus_one.fma(load<P>(large), sum)), small);
+        }
+    });
+}
 
 TEST(SimdComplexTest, DispatchFourBits) {
     for (std::size_t mask = 0; mask < 16; ++mask) {
@@ -353,8 +393,53 @@ TEST(SimdComplexTest, DispatchFourBits) {
     }
 }
 
+TEST(SimdComplexTest, TwoPacketCancellation) {
+    // F32 cancels the large terms within the first complex product. The
+    // other precisions cancel across columns before the final shuffle.
+    // In F32 and both half formats, adding 1 to scale^2 first would lose it.
+    for_each_precision([]<Precision P>() {
+        using Packet = SimdComplex<P>;
+        using C = Complex<P>;
+        constexpr double scale = P == Precision::F16 && HWY_HAVE_FLOAT16 ? 64 : 4096;
+        const C coef(scale, scale);
+        const C matrix[2][2]{{coef, coef}, {coef, coef}};
+        const auto prepared = scaluq::internal::MatrixRows<2>::prepare<Packet>(matrix);
+        Values<P> a, b, expected;
+        if constexpr (P == Precision::F32) {
+            a.fill(C(scale, scale));
+            b.fill(C(1 / scale, 0));
+            expected.fill(C(1, 2 * scale * scale));
+        } else {
+            a.fill(C(1 / scale, -scale));
+            b.fill(C(0, scale));
+            expected.fill(C(1, 1));
+        }
+        const Kokkos::Array<Packet, 2> v{load<P>(a), load<P>(b)};
+        expect_equal<P>(store<P>(prepared.template dot<0>(v)), expected);
+    });
+}
+
+TEST(SimdComplexTest, GeneralTwoPacketMatrix) {
+    using Rows = scaluq::internal::MatrixRows<2>;
+    for_each_precision([]<Precision P>() {
+        using Packet = SimdComplex<P>;
+        using C = Complex<P>;
+        const C matrix[2][2]{{C(1, -0.5), C(-0.25, 0.5)}, {C(-0.5, 1), C(0.5, 0.25)}};
+        const auto a = make_values<P>(1);
+        const auto b = make_values<P>(3);
+        const Kokkos::Array<Packet, 2> v{load<P>(a), load<P>(b)};
+        const auto prepared = Rows::template prepare<Packet>(matrix);
+        Values<P> first, second;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            first[i] = matrix[0][0] * a[i] + matrix[0][1] * b[i];
+            second[i] = matrix[1][0] * a[i] + matrix[1][1] * b[i];
+        }
+        expect_equal<P>(store<P>(prepared.template dot<0>(v)), first);
+        expect_equal<P>(store<P>(prepared.template dot<1>(v)), second);
+    });
+}
+
 TEST(SimdComplexTest, PreparedMatrix) {
-    using enum CoefKind;
     using Rows = scaluq::internal::MatrixRows<2, One, Imag, Real, Zero>;
     for_each_precision([]<Precision P>() {
         using Packet = SimdComplex<P>;

@@ -3,37 +3,23 @@
 #include <Kokkos_Core.hpp>
 #include <complex>
 #include <cstddef>
+#include <type_traits>
 
 #include "floating_point.hpp"
 
 namespace scaluq::internal {
 enum class CoefKind { General, Real, Imag, Zero, One };
 
-constexpr CoefKind common_coef_kind(CoefKind lhs, CoefKind rhs) {
-    if (lhs == CoefKind::Zero && rhs == CoefKind::Zero) return CoefKind::Zero;
-    if (lhs == CoefKind::One && rhs == CoefKind::One) return CoefKind::One;
-    const bool lhs_real = lhs == CoefKind::Real || lhs == CoefKind::Zero || lhs == CoefKind::One;
-    const bool rhs_real = rhs == CoefKind::Real || rhs == CoefKind::Zero || rhs == CoefKind::One;
-    if (lhs_real && rhs_real) return CoefKind::Real;
-    const bool lhs_imag = lhs == CoefKind::Imag || lhs == CoefKind::Zero;
-    const bool rhs_imag = rhs == CoefKind::Imag || rhs == CoefKind::Zero;
-    if (lhs_imag && rhs_imag) return CoefKind::Imag;
-    return CoefKind::General;
-}
-
-constexpr CoefKind common_coef_kind(CoefKind a, CoefKind b, CoefKind c, CoefKind d) {
-    return common_coef_kind(common_coef_kind(a, b), common_coef_kind(c, d));
-}
-
-constexpr CoefKind common_coef_kind(CoefKind a,
-                                    CoefKind b,
-                                    CoefKind c,
-                                    CoefKind d,
-                                    CoefKind e,
-                                    CoefKind f,
-                                    CoefKind g,
-                                    CoefKind h) {
-    return common_coef_kind(common_coef_kind(a, b, c, d), common_coef_kind(e, f, g, h));
+template <typename... Kinds>
+constexpr CoefKind common_coef_kind(Kinds... kinds) {
+    static_assert(sizeof...(Kinds) > 0);
+    static_assert((std::is_same_v<Kinds, CoefKind> && ...));
+    using enum CoefKind;
+    if (((kinds == Zero) && ...)) return Zero;
+    if (((kinds == One) && ...)) return One;
+    if ((((kinds == Real) || (kinds == Zero) || (kinds == One)) && ...)) return Real;
+    if ((((kinds == Imag) || (kinds == Zero)) && ...)) return Imag;
+    return General;
 }
 
 template <Precision Prec>

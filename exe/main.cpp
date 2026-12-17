@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "../src/gate/update_ops.hpp"
+#include "../src/gate/update_ops_matrix_fixed.hpp"
 
 namespace {
 using Space = std::integral_constant<scaluq::ExecutionSpace, scaluq::ExecutionSpace::Default>;
@@ -297,7 +297,7 @@ void run_case(GateKind gate,
 
     baseline_one_target_dense_matrix<Prec>(
         target_mask, control_mask, control_value_mask, internal_matrix, baseline_state);
-    scaluq::internal::one_target_dense_matrix_gate(
+    scaluq::internal::fixed_dense_matrix_gate(
         target_mask, control_mask, control_value_mask, internal_matrix, simd_state);
     Kokkos::fence();
 
@@ -315,7 +315,7 @@ void run_case(GateKind gate,
         iterations);
     auto simd_samples = measure(
         [&]() {
-            scaluq::internal::one_target_dense_matrix_gate(
+            scaluq::internal::fixed_dense_matrix_gate(
                 target_mask, control_mask, control_value_mask, internal_matrix, simd_state);
         },
         iterations);
@@ -430,6 +430,9 @@ int main(int argc, char** argv) {
 #endif
 #ifdef SCALUQ_FLOAT16
             run_precision<scaluq::Precision::F16>(n_qubits, cases, "f16");
+#endif
+#ifdef SCALUQ_BFLOAT16
+            run_precision<scaluq::Precision::BF16>(n_qubits, cases, "bf16");
 #endif
         }
     }
