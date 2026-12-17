@@ -188,6 +188,31 @@ TYPED_TEST(OperatorBatchedTest, Copy) {
     EXPECT_EQ(op_batched.to_string(), op_batched_copy.to_string());
 }
 
+TYPED_TEST(OperatorBatchedTest, ScaleByBatchCoefficients) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    using Pauli = PauliOperator<Prec>;
+    const std::vector<std::vector<Pauli>> rows{
+        {Pauli("X 0", 1.), Pauli("Y 0", 2.)}, {}, {Pauli("Z 0", 4.)}};
+    const std::vector<StdComplex> factors{{3., 1.}, {5., 0.}, {7., -1.}};
+    OperatorBatched<Prec, Space> original(rows);
+    auto scaled = original * factors;
+
+    for (std::size_t batch = 0; batch < rows.size(); ++batch) {
+        const auto original_terms = original.get_operator_at(batch).get_terms();
+        const auto scaled_terms = scaled.get_operator_at(batch).get_terms();
+        ASSERT_EQ(original_terms.size(), rows[batch].size());
+        ASSERT_EQ(scaled_terms.size(), rows[batch].size());
+        for (std::size_t term = 0; term < rows[batch].size(); ++term) {
+            EXPECT_EQ(original_terms[term].coef(), rows[batch][term].coef());
+            EXPECT_EQ(scaled_terms[term].coef(), rows[batch][term].coef() * factors[batch]);
+        }
+    }
+
+    original *= factors;
+    EXPECT_EQ(original.to_string(), scaled.to_string());
+}
+
 TYPED_TEST(OperatorBatchedTest, SpaceConversionCreatesIndependentCopy) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
