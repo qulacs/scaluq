@@ -189,6 +189,8 @@ struct Array {
 
 // ── View ───────────────────────────────────────────────────────────────────
 namespace Impl {
+inline constexpr unsigned MEMORY_ALIGNMENT = 64;
+
 template <class T>
 struct StripPointer {
     using type = T;
@@ -218,6 +220,8 @@ public:
     using pointer = value_type*;
     using size_type = std::size_t;
     using HostMirror = View<DataType, HostSpace>;
+    using memory_space = HostSpace;
+    using execution_space = DefaultHostExecutionSpace;
 
     View() = default;
     explicit View(const char*, size_type = 0, size_type = 0) {}
@@ -344,6 +348,9 @@ inline void single(Scope, Closure&&) {}
 template <class D, class S>
 inline void deep_copy(D&&, S&&) {}
 
+template <class ExecSpace, class D, class S>
+inline void deep_copy(const ExecSpace&, D&&, S&&) {}
+
 template <class V>
 inline auto create_mirror_view(const V& v) {
     return v;
@@ -351,6 +358,11 @@ inline auto create_mirror_view(const V& v) {
 
 template <class Space, class V>
 inline auto create_mirror_view(Space, const V& v) {
+    return v;
+}
+
+template <class Space, class V>
+inline auto create_mirror_view(WithoutInitializing_t, Space, const V& v) {
     return v;
 }
 
