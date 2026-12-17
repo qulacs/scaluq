@@ -1,12 +1,16 @@
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <numbers>
 #include <scaluq/all.hpp>
 #include <scaluq/type/complex.hpp>
+#include <scaluq/util/utility.hpp>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -22,6 +26,7 @@ std::uint64_t max_qubits = 22;
 int warmup_iterations = 3;
 int measure_iterations = 10;
 bool include_extra_gates = false;
+bool general_dense = false;
 bool show_quartiles = false;
 
 struct Case {
@@ -359,6 +364,28 @@ void print_table_header() {
 }
 
 template <scaluq::Precision Prec>
+void run_general_dense(const scaluq::StateVector<Prec, Space::value>& initial) {
+    // A normalized Fourier matrix keeps repeated applications bounded.
+    scaluq::ComplexMatrix matrix(16, 16);
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 16; ++c) matrix(r, c) = std::polar(0.25, std::numbers::pi * r * c / 8);
+    const auto mat =
+        scaluq::internal::convert_external_matrix_to_internal_matrix<Prec, Space::value>(matrix);
+    constexpr auto lanes = gate_complex_lanes<scaluq::StateVector<Prec, Space::value>>();
+    for (std::uint64_t targets : {0x0f, 0x35, 0x71, 0xf0}) {
+        if (targets >= initial.dim()) continue;
+        auto state = initial.copy();
+        const auto q = quartiles(
+            measure([&] { scaluq::internal::multi_dense_matrix_gate(targets, 0, 0, mat, state); }));
+        std::cout << "targets=0x" << std::hex << targets << std::dec
+                  << " K=" << (1ULL << std::popcount(targets & (lanes - 1)))
+                  << " median_ns=" << q.median;
+        if (show_quartiles) std::cout << " q1_ns=" << q.q1 << " q3_ns=" << q.q3;
+        std::cout << '\n';
+    }
+}
+
+template <scaluq::Precision Prec>
 void run_precision(std::uint64_t n_qubits, const std::vector<Case>& cases, const char* label) {
     constexpr std::size_t complex_lanes =
         gate_complex_lanes<scaluq::StateVector<Prec, Space::value>>();
@@ -367,6 +394,7 @@ void run_precision(std::uint64_t n_qubits, const std::vector<Case>& cases, const
     const auto initial = scaluq::StateVector<Prec, Space::value>::Haar_random_state(n_qubits, seed);
     std::cout << "\nstate=StateVector precision=" << label << " complex_lanes=" << complex_lanes
               << " n_qubits=" << n_qubits << " samples=" << measure_iterations << "\n";
+    if (general_dense) return run_general_dense(initial);
     print_table_header();
     const std::vector<GateKind> gates =
         include_extra_gates
@@ -390,6 +418,8 @@ int main(int argc, char** argv) {
         const std::string argument = argv[i];
         if (argument == "--all-gates") {
             include_extra_gates = true;
+        } else if (argument == "--general-dense") {
+            general_dense = true;
         } else if (argument == "--quartiles") {
             show_quartiles = true;
         } else if (argument == "--min-qubits" && i + 1 < argc) {
@@ -408,7 +438,10 @@ int main(int argc, char** argv) {
     {
         std::cout << "n_qubits=" << min_qubits << ".." << max_qubits
                   << " warmup=" << warmup_iterations << " samples=" << measure_iterations
-                  << " gates=" << (include_extra_gates ? "X,Y,H,RX,U3" : "X,Y,H,RX")
+                  << " gates="
+                  << (general_dense         ? "dense16"
+                      : include_extra_gates ? "X,Y,H,RX,U3"
+                                            : "X,Y,H,RX")
                   << " quartiles=" << (show_quartiles ? "on" : "off") << "\n";
         for (std::uint64_t n_qubits = min_qubits; n_qubits <= max_qubits; ++n_qubits) {
             std::vector<Case> cases{{"target-0 in-lane", 0, {}, {}}};

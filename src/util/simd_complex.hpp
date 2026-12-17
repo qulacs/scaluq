@@ -283,6 +283,20 @@ private:
     };
 
 public:
+    class DotAcc {
+        Dot<true, true> _sum;
+        explicit DotAcc(Dot<true, true> sum) : _sum(sum) {}
+
+    public:
+        DotAcc() : _sum{hn::Zero(Tag{}), hn::Zero(Tag{})} {}
+
+        void fma(const Coef& coef, const SimdComplex& value) { _sum = _sum.add(coef, value._data); }
+        DotAcc operator+(const DotAcc& rhs) const {
+            return DotAcc({hn::Add(_sum.re, rhs._sum.re), hn::Add(_sum.im, rhs._sum.im)});
+        }
+        SimdComplex finish() const { return _sum.finish(); }
+    };
+
     // Explicit operands avoid a redundant AVX2 stack store for in-lane pairs.
     static auto dot_row(const Kokkos::Array<SimdComplex, 2>& v, const Coef& a, const Coef& b) {
         return Dot<false, false>{}.add(a, v[0]._data).add(b, v[1]._data).finish();
