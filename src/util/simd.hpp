@@ -4,10 +4,12 @@
 #include <cstddef>
 #include <utility>
 
-// Highway is host-only, so device passes never see it. SCALUQ_HAS_HOST_SIMD marks the passes that
-// have a native vector unit; everywhere else the gate kernels use their scalar implementations.
-#if !defined(SCALUQ_STATIC_ANALYSIS) && !defined(__CUDACC__) && \
-    !defined(__HIP_DEVICE_COMPILE__) && !defined(__SYCL_DEVICE_ONLY__)
+// Highway is host-only, so offload toolchains (CUDA/HIP/SYCL) disable it across both host and
+// device passes to avoid cross-execution-space calls and pass divergence. SCALUQ_HAS_HOST_SIMD
+// marks CPU builds that have a native vector unit; everywhere else the gate kernels use their
+// scalar implementations.
+#if !defined(SCALUQ_STATIC_ANALYSIS) && !defined(__CUDACC__) && !defined(__HIP__) && \
+    !defined(SYCL_LANGUAGE_VERSION)
 
 // Static dispatch from headers alone: no libhwy symbols are referenced, even by debug assertions.
 #define HWY_HEADER_ONLY
