@@ -20,7 +20,9 @@ for arg in "$@"; do
     if [[ "$arg_abs" == "$src_prefix"* ]]; then
         # cpp source file cannot be a direct dependency, convert to header file
         relative_path="${arg_abs#$src_prefix}"
-        if [[ "$relative_path" == "gate/update_ops"* ]]; then
+        # private headers under src can be included by tests directly
+        echo "$arg_abs" >> "$TARGETS_FILE"
+        if [[ "$relative_path" == "gate/update_ops"* || "$relative_path" == "util/simd"* ]]; then
             echo "${CURRENT_DIR}/include/scaluq/gate/gate.hpp" >> "$TARGETS_FILE"
         else
             echo "${CURRENT_DIR}/include/scaluq/${relative_path/.cpp/.hpp}" >> "$TARGETS_FILE"
@@ -72,7 +74,7 @@ while IFS="$TAB" read -r dir file command; do
     command_enumerate_includes=$(printf '%s\n' "$command" | sed -E 's/ -MD / /g; s/ -(MT|MF|o) [^ ]+//g; s/ -c / -M /')
     deps_abs=$(cd "$dir" && eval "$command_enumerate_includes" | \
                sed 's/.*: //' | sed 's/\\//g' | tr -s '[:space:]' '\n' | \
-               grep -E "${CURRENT_DIR}/include/scaluq/|${CURRENT_DIR}/tests/" | \
+               grep -E "${CURRENT_DIR}/include/scaluq/|${CURRENT_DIR}/src/|${CURRENT_DIR}/tests/" | \
                xargs -I {} realpath "{}")
 
     if echo "$deps_abs" | grep -Fxf "$TARGETS_FILE" > /dev/null; then

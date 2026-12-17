@@ -7,11 +7,13 @@
 #include <scaluq/state/state_vector_batched.hpp>
 #include <scaluq/types.hpp>
 
+#include "../util/simd_complex.hpp"
+
 namespace scaluq {
 namespace internal {
 
 template <typename State>
-#if (defined(KOKKOS_ARCH_AVX2) || defined(KOKKOS_ARCH_AVX512XEON)) && !defined(__CUDACC__)
+#ifdef SCALUQ_HAS_HOST_SIMD
 inline constexpr bool supports_gate_simd = [] {
     if constexpr ((State::space == ExecutionSpace::Host ||
                    State::space == ExecutionSpace::HostSerial) &&

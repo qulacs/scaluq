@@ -665,20 +665,22 @@ void three_target_dense_matrix_gate(std::uint64_t target_mask,
                 // clang-format on
                 return;
             }
-            if (inlane_targets == 0b1) {
-                // clang-format off
-                three_target_dense_matrix_gate_simd_middle1<
-                    M00, M01, M02, M03, M04, M05, M06, M07,
-                    M10, M11, M12, M13, M14, M15, M16, M17,
-                    M20, M21, M22, M23, M24, M25, M26, M27,
-                    M30, M31, M32, M33, M34, M35, M36, M37,
-                    M40, M41, M42, M43, M44, M45, M46, M47,
-                    M50, M51, M52, M53, M54, M55, M56, M57,
-                    M60, M61, M62, M63, M64, M65, M66, M67,
-                    M70, M71, M72, M73, M74, M75, M76, M77,
-                    0>(target_mask, control_mask, control_value_mask, matrix, state);
-                // clang-format on
-                return;
+            if constexpr (complex_lanes > 1) {
+                if (inlane_targets == 0b1) {
+                    // clang-format off
+                    three_target_dense_matrix_gate_simd_middle1<
+                        M00, M01, M02, M03, M04, M05, M06, M07,
+                        M10, M11, M12, M13, M14, M15, M16, M17,
+                        M20, M21, M22, M23, M24, M25, M26, M27,
+                        M30, M31, M32, M33, M34, M35, M36, M37,
+                        M40, M41, M42, M43, M44, M45, M46, M47,
+                        M50, M51, M52, M53, M54, M55, M56, M57,
+                        M60, M61, M62, M63, M64, M65, M66, M67,
+                        M70, M71, M72, M73, M74, M75, M76, M77,
+                        0>(target_mask, control_mask, control_value_mask, matrix, state);
+                    // clang-format on
+                    return;
+                }
             }
             if constexpr (complex_lanes > 2) {
                 if (inlane_targets == 0b10) {

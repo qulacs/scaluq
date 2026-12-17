@@ -1,0 +1,67 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <utility>
+
+// Highway is host-only, so device passes never see it. SCALUQ_HAS_HOST_SIMD marks the passes that
+// have a native vector unit; everywhere else the gate kernels use their scalar implementations.
+#if !defined(SCALUQ_STATIC_ANALYSIS) && !defined(__CUDACC__) && \
+    !defined(__HIP_DEVICE_COMPILE__) && !defined(__SYCL_DEVICE_ONLY__)
+
+// Static dispatch from headers alone: no libhwy symbols are referenced, even by debug assertions.
+#define HWY_HEADER_ONLY
+#define HWY_COMPILE_ONLY_STATIC
+// SimdComplex stores vectors as members, which sizeless SVE/RVV types forbid. SVE CPUs use NEON.
+#define HWY_DISABLED_TARGETS (HWY_ALL_SVE | HWY_RVV)
+// -march=haswell does not enable AES, which Highway otherwise requires for SSE4 and above: without
+// this opt-out an AVX2 build would silently drop to 128-bit SSSE3.
+#define HWY_DISABLE_PCLMUL_AES
+#include <hwy/highway.h>
+
+#if HWY_TARGET != HWY_SCALAR && HWY_TARGET != HWY_EMU128 && HWY_HAVE_FLOAT64
+#define SCALUQ_HAS_HOST_SIMD
+#endif
+#endif
+
+#ifdef SCALUQ_HAS_HOST_SIMD
+namespace scaluq::internal {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+namespace simd_ops {
+
+template <typename Scalar>
+using Tag = hn::ScalableTag<Scalar>;
+
+template <typename Scalar>
+using Simd = hn::Vec<Tag<Scalar>>;
+
+template <typename Scalar>
+inline constexpr std::size_t lanes = hn::MaxLanes(Tag<Scalar>{});
+
+// Reorders SIMD lanes according to the source index of each output lane.
+template <typename Scalar, std::size_t... Indices>
+inline Simd<Scalar> permute(const Simd<Scalar>& value, std::index_sequence<Indices...>) {
+    static_assert(sizeof...(Indices) == lanes<Scalar>);
+    static_assert(((Indices < lanes<Scalar>) && ...));
+    using Index = hwy::MakeSigned<Scalar>;
+    constexpr std::array<Index, lanes<Scalar>> indices{static_cast<Index>(Indices)...};
+    return hn::TableLookupLanes(value, hn::SetTableIndices(Tag<Scalar>{}, indices.data()));
+}
+
+// Negates each SIMD lane whose selector is one.
+// Flips only the sign bits, preserving signed zero and NaN payloads.
+template <typename Scalar, std::size_t... Selectors>
+inline Simd<Scalar> negate(const Simd<Scalar>& value, std::index_sequence<Selectors...>) {
+    static_assert(sizeof...(Selectors) == lanes<Scalar>);
+    static_assert(((Selectors < 2) && ...));
+    constexpr std::array<Scalar, lanes<Scalar>> sign{
+        static_cast<Scalar>(Selectors == 1 ? -0.0 : 0.0)...};
+    return hn::Xor(value, hn::LoadU(Tag<Scalar>{}, sign.data()));
+}
+
+}  // namespace simd_ops
+
+}  // namespace scaluq::internal
+#endif

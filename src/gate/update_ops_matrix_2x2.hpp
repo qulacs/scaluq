@@ -163,10 +163,12 @@ void one_target_dense_matrix_gate(std::uint64_t target_mask,
                     target_mask, control_mask, control_value_mask, matrix, state);
                 return;
             }
-            if (inlane_target == 0b1) {
-                one_target_dense_matrix_gate_simd_low<M00, M01, M10, M11, 0>(
-                    control_mask, control_value_mask, matrix, state);
-                return;
+            if constexpr (complex_lanes > 1) {
+                if (inlane_target == 0b1) {
+                    one_target_dense_matrix_gate_simd_low<M00, M01, M10, M11, 0>(
+                        control_mask, control_value_mask, matrix, state);
+                    return;
+                }
             }
             if constexpr (complex_lanes > 2) {
                 if (inlane_target == 0b10) {

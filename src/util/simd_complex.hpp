@@ -1,0 +1,267 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <scaluq/type/complex.hpp>
+#include <type_traits>
+#include <utility>
+
+#include "simd.hpp"
+
+namespace scaluq::internal {
+
+// Declared in every pass so that uninstantiated SIMD kernels still parse in device code.
+template <Precision P>
+class SimdComplex;
+
+template <typename SimdType, CoefKind Kind>
+using SimdCoefFor = typename CoefType<SimdType, Kind>::type;
+
+template <Precision P, CoefKind Kind>
+using SimdCoef = SimdCoefFor<SimdComplex<P>, Kind>;
+
+#ifdef SCALUQ_HAS_HOST_SIMD
+
+namespace simd_complex_detail {
+
+template <std::size_t Mask, std::size_t... Lanes>
+auto make_xor_permutation(std::index_sequence<Lanes...>) -> std::index_sequence<(Lanes ^ Mask)...>;
+
+template <std::size_t Mask, std::size_t LaneCount>
+using XorPermutation = decltype(make_xor_permutation<Mask>(std::make_index_sequence<LaneCount>{}));
+
+template <std::size_t... Lanes>
+auto make_even_lane_selection(std::index_sequence<Lanes...>)
+    -> std::index_sequence<static_cast<std::size_t>((Lanes & 1ULL) == 0)...>;
+
+template <std::size_t LaneCount>
+using EvenLaneSelection = decltype(make_even_lane_selection(std::make_index_sequence<LaneCount>{}));
+
+}  // namespace simd_complex_detail
+
+// A native vector of interleaved complex numbers: [re0, im0, re1, im1, ...].
+template <Precision P>
+class SimdComplex {
+    static_assert(P == Precision::F32 || P == Precision::F64);
+
+    using Scalar = std::conditional_t<P == Precision::F64, double, float>;
+    using Tag = simd_ops::Tag<Scalar>;
+    using Simd = simd_ops::Simd<Scalar>;
+    Simd _data;
+
+    static Simd broadcast(Scalar value) { return hn::Set(Tag{}, value); }
+
+    // Takes `one` in the complex lanes whose index has Bit set, and `zero` in the others.
+    template <std::size_t Bit>
+    static Simd blend(const Simd& zero, const Simd& one) {
+        static_assert((1ULL << Bit) < complex_lanes);
+        using Mask = hwy::MakeUnsigned<Scalar>;
+        constexpr auto mask = [] {
+            std::array<Mask, scalar_lanes> result{};
+            for (std::size_t lane = 0; lane < scalar_lanes; ++lane) {
+                if ((lane >> (Bit + 1)) & 1) result[lane] = static_cast<Mask>(-1);
+            }
+            return result;
+        }();
+        const hn::RebindToUnsigned<Tag> mask_tag;
+        return hn::IfVecThenElse(hn::BitCast(Tag{}, hn::LoadU(mask_tag, mask.data())), one, zero);
+    }
+
+    // Selects an argument per complex lane. Bits of the lane index, in the given order, form the
+    // argument index from its least significant bit.
+    template <std::size_t Bit>
+    static Simd select(Scalar v0, Scalar v1) {
+        return blend<Bit>(broadcast(v0), broadcast(v1));
+    }
+    template <std::size_t Bit0, std::size_t Bit1>
+    static Simd select(Scalar v0, Scalar v1, Scalar v2, Scalar v3) {
+        return blend<Bit1>(select<Bit0>(v0, v1), select<Bit0>(v2, v3));
+    }
+    template <std::size_t Bit0, std::size_t Bit1, std::size_t Bit2>
+    static Simd select(
+        Scalar v0, Scalar v1, Scalar v2, Scalar v3, Scalar v4, Scalar v5, Scalar v6, Scalar v7) {
+        return blend<Bit2>(select<Bit0, Bit1>(v0, v1, v2, v3), select<Bit0, Bit1>(v4, v5, v6, v7));
+    }
+
+public:
+    static constexpr std::size_t scalar_lanes = simd_ops::lanes<Scalar>;
+    static constexpr std::size_t complex_lanes = scalar_lanes / 2;
+
+    class ZeroExpression;
+
+    class Coef {
+        Simd _real, _imag;
+        Coef(const Simd& real, const Simd& imag) : _real(real), _imag(imag) {}
+
+    public:
+        static Coef splat(const Complex<P>& coef) {
+            return Coef(broadcast(static_cast<Scalar>(coef.real())),
+                        broadcast(static_cast<Scalar>(coef.imag())));
+        }
+        template <std::size_t Bit>
+        static Coef select_complex_lane_bit(const Complex<P>& zero, const Complex<P>& one) {
+            return select_complex_lane_bits<Bit>(zero, one);
+        }
+        template <std::size_t... Bits, typename... Coefs>
+        static Coef select_complex_lane_bits(const Coefs&... coefs) {
+            return Coef(select<Bits...>(static_cast<Scalar>(coefs.real())...),
+                        select<Bits...>(static_cast<Scalar>(coefs.imag())...));
+        }
+
+        SimdComplex operator*(const SimdComplex& value) const {
+            const auto real_part = hn::Mul(_real, value._data);
+            return SimdComplex(hn::MulAdd(_imag, value.multiply_by_i()._data, real_part));
+        }
+        SimdComplex fma(const SimdComplex& value, const SimdComplex& accumulator) const {
+            const auto real_part = hn::MulAdd(_real, value._data, accumulator._data);
+            return SimdComplex(hn::MulAdd(_imag, value.multiply_by_i()._data, real_part));
+        }
+        SimdComplex fma(const SimdComplex& value, ZeroExpression) const { return *this * value; }
+    };
+
+    class RCoef {
+        Simd _value;
+        explicit RCoef(const Simd& value) : _value(value) {}
+
+    public:
+        static RCoef splat(const Complex<P>& coef) {
+            return RCoef(broadcast(static_cast<Scalar>(coef.real())));
+        }
+        template <std::size_t Bit>
+        static RCoef select_complex_lane_bit(const Complex<P>& zero, const Complex<P>& one) {
+            return select_complex_lane_bits<Bit>(zero, one);
+        }
+        template <std::size_t... Bits, typename... Coefs>
+        static RCoef select_complex_lane_bits(const Coefs&... coefs) {
+            return RCoef(select<Bits...>(static_cast<Scalar>(coefs.real())...));
+        }
+
+        SimdComplex operator*(const SimdComplex& value) const {
+            return SimdComplex(hn::Mul(_value, value._data));
+        }
+        SimdComplex fma(const SimdComplex& value, const SimdComplex& accumulator) const {
+            return SimdComplex(hn::MulAdd(_value, value._data, accumulator._data));
+        }
+        SimdComplex fma(const SimdComplex& value, ZeroExpression) const { return *this * value; }
+    };
+
+    class ICoef {
+        Simd _value;
+        explicit ICoef(const Simd& value) : _value(value) {}
+
+    public:
+        static ICoef splat(const Complex<P>& coef) {
+            return ICoef(broadcast(static_cast<Scalar>(coef.imag())));
+        }
+        template <std::size_t Bit>
+        static ICoef select_complex_lane_bit(const Complex<P>& zero, const Complex<P>& one) {
+            return select_complex_lane_bits<Bit>(zero, one);
+        }
+        template <std::size_t... Bits, typename... Coefs>
+        static ICoef select_complex_lane_bits(const Coefs&... coefs) {
+            return ICoef(select<Bits...>(static_cast<Scalar>(coefs.imag())...));
+        }
+
+        SimdComplex operator*(const SimdComplex& value) const {
+            return SimdComplex(hn::Mul(_value, value.multiply_by_i()._data));
+        }
+        SimdComplex fma(const SimdComplex& value, const SimdComplex& accumulator) const {
+            return SimdComplex(hn::MulAdd(_value, value.multiply_by_i()._data, accumulator._data));
+        }
+        SimdComplex fma(const SimdComplex& value, ZeroExpression) const { return *this * value; }
+    };
+
+    class ZeroExpression {
+    public:
+        // 項がすべて ZeroExpression のときに呼ばれうる
+        void store_aligned(Complex<P>* ptr) const { zero().store_aligned(ptr); }
+    };
+
+    class ZeroCoef {
+    public:
+        static ZeroCoef splat(const Complex<P>&) { return {}; }
+        template <std::size_t Bit>
+        static ZeroCoef select_complex_lane_bit(const Complex<P>&, const Complex<P>&) {
+            return {};
+        }
+        template <std::size_t... Bits, typename... Coefs>
+        static ZeroCoef select_complex_lane_bits(const Coefs&...) {
+            return {};
+        }
+
+        ZeroExpression operator*(const SimdComplex&) const { return {}; }
+        SimdComplex fma(const SimdComplex&, const SimdComplex& accumulator) const {
+            return accumulator;
+        }
+        ZeroExpression fma(const SimdComplex&, ZeroExpression) const { return {}; }
+    };
+
+    class OneCoef {
+    public:
+        static OneCoef splat(const Complex<P>&) { return {}; }
+        template <std::size_t Bit>
+        static OneCoef select_complex_lane_bit(const Complex<P>&, const Complex<P>&) {
+            return {};
+        }
+        template <std::size_t... Bits, typename... Coefs>
+        static OneCoef select_complex_lane_bits(const Coefs&...) {
+            return {};
+        }
+
+        SimdComplex operator*(const SimdComplex& value) const { return value; }
+        SimdComplex fma(const SimdComplex& value, const SimdComplex& accumulator) const {
+            return value + accumulator;
+        }
+        SimdComplex fma(const SimdComplex& value, ZeroExpression) const { return value; }
+    };
+
+    explicit SimdComplex(const Simd& data) : _data(data) {}
+
+    static SimdComplex zero() { return SimdComplex(hn::Zero(Tag{})); }
+
+    static SimdComplex load_aligned(const Complex<P>* ptr) {
+        return SimdComplex(hn::Load(Tag{}, reinterpret_cast<const Scalar*>(ptr)));
+    }
+
+    void store_aligned(Complex<P>* ptr) const {
+        hn::Store(_data, Tag{}, reinterpret_cast<Scalar*>(ptr));
+    }
+
+    // (re, im) -> (-im, re). Kept as a separate step so that the compiler can share it between all
+    // matrix rows that multiply the same vector.
+    SimdComplex multiply_by_i() const {
+        using NegatedLanes = simd_complex_detail::EvenLaneSelection<scalar_lanes>;
+        return SimdComplex(simd_ops::negate<Scalar>(hn::Reverse2(Tag{}, _data), NegatedLanes{}));
+    }
+
+    // Uses an immediate-operand shuffle when the swap stays within or between adjacent 128-bit
+    // blocks, and a table lookup for the wider swaps of 256-bit and 512-bit vectors.
+    template <std::size_t ComplexLaneMask>
+    SimdComplex permute_complex_lanes_xor() const {
+        static_assert(ComplexLaneMask != 0);
+        static_assert(ComplexLaneMask < complex_lanes);
+        constexpr std::size_t swap_distance_bytes = ComplexLaneMask * 2 * sizeof(Scalar);
+        if constexpr (swap_distance_bytes == 8) {
+            return SimdComplex(hn::Shuffle1032(_data));
+        } else if constexpr (swap_distance_bytes == 16) {
+            return SimdComplex(hn::SwapAdjacentBlocks(_data));
+        } else {
+            using Permutation =
+                simd_complex_detail::XorPermutation<(ComplexLaneMask << 1), scalar_lanes>;
+            return SimdComplex(simd_ops::permute<Scalar>(_data, Permutation{}));
+        }
+    }
+
+    friend SimdComplex operator+(const SimdComplex& lhs, const SimdComplex& rhs) {
+        return SimdComplex(hn::Add(lhs._data, rhs._data));
+    }
+
+    // ゼロの項に対する加算を削減
+    friend SimdComplex operator+(ZeroExpression, const SimdComplex& rhs) { return rhs; }
+    friend SimdComplex operator+(const SimdComplex& lhs, ZeroExpression) { return lhs; }
+    friend ZeroExpression operator+(ZeroExpression, ZeroExpression) { return {}; }
+};
+
+#endif
+
+}  // namespace scaluq::internal

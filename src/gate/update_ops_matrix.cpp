@@ -125,9 +125,8 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
             team.team_barrier();
             Kokkos::parallel_for(
                 Kokkos::TeamThreadRange(team, outer_dim / RowBlock), [&](std::uint64_t row_block) {
-                    using Scalar = std::conditional_t<State::prec == Precision::F64, double, float>;
-                    const auto zero = Simd(simd_ops::Simd<Scalar>(Scalar{0}));
-                    auto sum0 = dense_simd_zeros(zero, std::make_index_sequence<RowBlock>{});
+                    auto sum0 =
+                        dense_simd_zeros(Simd::zero(), std::make_index_sequence<RowBlock>{});
                     auto sum1 = sum0;
                     const auto r = row_block * RowBlock;
                     std::uint64_t c = 0;
