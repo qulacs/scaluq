@@ -21,8 +21,17 @@ struct OneTargetDenseMatrixHighFunctor {
         const std::uint64_t basis1 = basis0 | target_mask;
         const auto v0 = Packet::load_aligned(&state.at_unsafe(basis0));
         const auto v1 = Packet::load_aligned(&state.at_unsafe(basis1));
-        m01.fma(v1, m00 * v0).store_aligned(&state.at_unsafe(basis0));
-        m11.fma(v1, m10 * v0).store_aligned(&state.at_unsafe(basis1));
+        // For general matrices, direct FMA keeps scalar coefficients in registers and
+        // lets AVX2 share the input shuffles between the two F32 rows.
+        if constexpr ((complex_lanes == 1 || State::prec == Precision::F32) &&
+                      std::is_same_v<C00, typename Packet::Coef>) {
+            m01.fma(v1, m00 * v0).store_aligned(&state.at_unsafe(basis0));
+            m11.fma(v1, m10 * v0).store_aligned(&state.at_unsafe(basis1));
+        } else {
+            const Kokkos::Array<Packet, 2> v{v0, v1};
+            Packet::dot_row(v, m00, m01).store_aligned(&state.at_unsafe(basis0));
+            Packet::dot_row(v, m10, m11).store_aligned(&state.at_unsafe(basis1));
+        }
     }
 };
 
@@ -41,7 +50,7 @@ struct OneTargetDenseMatrixSimdLowFunctor {
             insert_zero_at_mask_positions(compressed_base, control_mask) | control_value_mask;
         const auto v0 = SimdType::load_aligned(&state.at_unsafe(basis));
         const auto v1 = v0.template permute_complex_lanes_xor<(1ULL << TargetBit)>();
-        m01.fma(v1, m00 * v0).store_aligned(&state.at_unsafe(basis));
+        SimdType::dot_row({v0, v1}, m00, m01).store_aligned(&state.at_unsafe(basis));
     }
 };
 

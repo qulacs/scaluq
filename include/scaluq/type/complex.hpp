@@ -135,6 +135,11 @@ public:
     };
 
     // Keep the scalar reduction balanced, including on device backends.
+    KOKKOS_FORCEINLINE_FUNCTION static auto dot_row(const Kokkos::Array<Complex, 2>& v,
+                                                    const auto& a,
+                                                    const auto& b) {
+        return b.fma(v[1], a * v[0]);
+    }
     KOKKOS_FORCEINLINE_FUNCTION static auto dot_row(const Kokkos::Array<Complex, 4>& v,
                                                     const auto& a,
                                                     const auto& b,

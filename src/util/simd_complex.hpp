@@ -267,6 +267,11 @@ private:
     };
 
 public:
+    // For Y, swapping before the multiply lets the compiler combine both lane permutations.
+    static auto dot_row(const Kokkos::Array<SimdComplex, 2>& v, const ZeroCoef&, const auto& b) {
+        return b * v[1];
+    }
+
     template <typename... Coefs>
     static auto dot_row(const Kokkos::Array<SimdComplex, sizeof...(Coefs)>& v,
                         const Coefs&... coefs) {

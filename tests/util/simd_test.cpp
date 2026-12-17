@@ -209,6 +209,16 @@ void check_dot_row() {
 TEST(SimdComplexTest, DotRow) {
     using enum CoefKind;
     for_each_precision([]<Precision P>() {
+        check_dot_row<P, Zero, Zero>();
+        check_dot_row<P, Zero, One>();
+        check_dot_row<P, One, Zero>();
+        check_dot_row<P, Zero, Imag>();
+        check_dot_row<P, Imag, Zero>();
+        check_dot_row<P, Real, Real>();
+        check_dot_row<P, Real, Imag>();
+        check_dot_row<P, Imag, Real>();
+        check_dot_row<P, One, General>();
+        check_dot_row<P, General, General>();
         check_dot_row<P, Zero, Zero, Zero, Zero>();
         check_dot_row<P, Zero, One, Real, One>();
         check_dot_row<P, Imag, Zero, Imag, Zero>();
