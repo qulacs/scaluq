@@ -2,6 +2,7 @@
 
 #include <Kokkos_Core.hpp>
 #include <complex>
+#include <cstddef>
 
 #include "floating_point.hpp"
 
@@ -40,6 +41,16 @@ class Complex {
     using FloatType = Float<Prec>;
 
 public:
+    static constexpr std::size_t complex_lanes = 1;
+    KOKKOS_INLINE_FUNCTION static Complex load_aligned(const Complex* ptr) { return *ptr; }
+    KOKKOS_INLINE_FUNCTION void store_aligned(Complex* ptr) const { *ptr = *this; }
+
+    class ZeroExpression {
+    public:
+        KOKKOS_INLINE_FUNCTION void store_aligned(Complex* ptr) const { *ptr = Complex{}; }
+        KOKKOS_INLINE_FUNCTION operator Complex() const { return Complex{}; }
+    };
+
     class Coef {
         FloatType _real, _imag;
 
@@ -52,6 +63,12 @@ public:
         KOKKOS_INLINE_FUNCTION Complex operator*(const Complex& value) const {
             return Complex(_real * value.real() - _imag * value.imag(),
                            _real * value.imag() + _imag * value.real());
+        }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex& value, const Complex& accumulator) const {
+            return accumulator + *this * value;
+        }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex& value, ZeroExpression) const {
+            return *this * value;
         }
     };
 
@@ -66,6 +83,12 @@ public:
         KOKKOS_INLINE_FUNCTION Complex operator*(const Complex& value) const {
             return Complex(_value * value.real(), _value * value.imag());
         }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex& value, const Complex& accumulator) const {
+            return accumulator + *this * value;
+        }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex& value, ZeroExpression) const {
+            return *this * value;
+        }
     };
 
     class ICoef {
@@ -79,23 +102,36 @@ public:
         KOKKOS_INLINE_FUNCTION Complex operator*(const Complex& value) const {
             return Complex(-_value * value.imag(), _value * value.real());
         }
-    };
-
-    class ZeroExpression {
-    public:
-        KOKKOS_INLINE_FUNCTION operator Complex() const { return Complex{}; }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex& value, const Complex& accumulator) const {
+            return accumulator + *this * value;
+        }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex& value, ZeroExpression) const {
+            return *this * value;
+        }
     };
 
     class ZeroCoef {
     public:
         KOKKOS_INLINE_FUNCTION static ZeroCoef splat(const Complex&) { return {}; }
         KOKKOS_INLINE_FUNCTION ZeroExpression operator*(const Complex&) const { return {}; }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex&, const Complex& accumulator) const {
+            return accumulator;
+        }
+        KOKKOS_INLINE_FUNCTION ZeroExpression fma(const Complex&, ZeroExpression) const {
+            return {};
+        }
     };
 
     class OneCoef {
     public:
         KOKKOS_INLINE_FUNCTION static OneCoef splat(const Complex&) { return {}; }
         KOKKOS_INLINE_FUNCTION Complex operator*(const Complex& value) const { return value; }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex& value, const Complex& accumulator) const {
+            return accumulator + *this * value;
+        }
+        KOKKOS_INLINE_FUNCTION Complex fma(const Complex& value, ZeroExpression) const {
+            return *this * value;
+        }
     };
 
     KOKKOS_INLINE_FUNCTION Complex() : _real{0}, _imag{0} {}
@@ -260,7 +296,7 @@ struct CoefType<Value, CoefKind::One> {
     using type = typename Value::OneCoef;
 };
 
-template <Precision P, CoefKind Kind>
-using ScalarCoef = typename CoefType<Complex<P>, Kind>::type;
+template <typename Packet, CoefKind Kind>
+using CoefFor = typename CoefType<Packet, Kind>::type;
 
 }  // namespace scaluq::internal

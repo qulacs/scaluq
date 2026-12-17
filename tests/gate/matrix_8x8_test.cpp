@@ -17,7 +17,7 @@ using scaluq::internal::DenseMatrixGateImpl;
 using scaluq::internal::GatePtr;
 using scaluq::internal::Matrix8x8;
 using scaluq::internal::three_target_dense_matrix_gate;
-using scaluq::internal::three_target_dense_matrix_gate_scalar;
+using scaluq::internal::three_target_dense_matrix_gate_high;
 
 template <typename T>
 class Matrix8x8Test : public FixtureBase<T> {};
@@ -60,7 +60,7 @@ void apply_kernel(std::uint64_t targets,
                   bool scalar,
                   std::index_sequence<I...>) {
     if (scalar) {
-        three_target_dense_matrix_gate_scalar<matrix_kind<Pattern>(I)...>(
+        three_target_dense_matrix_gate_high<matrix_kind<Pattern>(I)..., Complex<State::prec>>(
             targets, controls, values, matrix, state);
     } else {
         three_target_dense_matrix_gate<matrix_kind<Pattern>(I)...>(

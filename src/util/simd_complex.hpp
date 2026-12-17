@@ -14,11 +14,8 @@ namespace scaluq::internal {
 template <Precision P>
 class SimdComplex;
 
-template <typename SimdType, CoefKind Kind>
-using SimdCoefFor = typename CoefType<SimdType, Kind>::type;
-
 template <Precision P, CoefKind Kind>
-using SimdCoef = SimdCoefFor<SimdComplex<P>, Kind>;
+using SimdCoef = CoefFor<SimdComplex<P>, Kind>;
 
 #ifdef SCALUQ_HAS_HOST_SIMD
 
