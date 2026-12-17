@@ -702,13 +702,13 @@ TYPED_TEST(BatchedGateTest, ApplyI) {
     run_random_batched_gate_apply<Prec, Space, gate::I<Prec>>(5);
 }
 
-TYPED_TEST(BatchedGateTest, ContiguousGateRunsStayWithinEachRow) {
+TYPED_TEST(BatchedGateTest, GatePacketRunsStayWithinEachRow) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
     for (std::uint64_t n : {1, 2, 3, 12}) {
         SCOPED_TRACE(n);
-        // Enough short rows to tile even padded states on HostSerial.
-        StateVectorBatched<Prec, Space> states(n == 12 ? 5 : 17, n);
+        // On HostSerial, 129 short rows also leave a partial block of flat indices.
+        StateVectorBatched<Prec, Space> states(n == 12 ? 5 : 129, n);
         std::vector<std::vector<StdComplex>> initial(states.batch_size(),
                                                      std::vector<StdComplex>(states.dim()));
         for (std::uint64_t b = 0; b < states.batch_size(); ++b) {
@@ -754,6 +754,7 @@ TYPED_TEST(BatchedGateTest, ContiguousGateRunsStayWithinEachRow) {
         check({0});
         if (n >= 2) check({0, 1});
         if (n >= 3) check({0, 1, 2});
+        if (n >= 2) check({}, {0}, {1});
         if (n != 12) continue;
 
         // Exercise both sides of the packet cap, mixed lane/outer targets and open controls.
@@ -764,8 +765,11 @@ TYPED_TEST(BatchedGateTest, ContiguousGateRunsStayWithinEachRow) {
         check({0, 5, 11}, {8}, {1});
         check({7, 9, 11}, {5, 10}, {1, 0});
 
-        // Bit zero forces a flat scalar walk. Bit one allows two-packet scalar tiles
-        // when a control would split a SIMD packet of four or more complex values.
+        // Low controls exercise strided runs, including a free bit below the control.
+        // Adjacent controls leave no free bits between them.
+        check({7, 9, 11}, {0, 1}, {1, 0});
+        check({8, 11}, {1, 4}, {0, 1});
+        check({7, 9, 11}, {0, 2}, {0, 1});
         for (std::uint64_t control : {0, 1}) {
             check({}, {control}, {1});
             check({11}, {control}, {0});

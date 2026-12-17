@@ -71,6 +71,19 @@ struct FixedMatrixKernel {
         (prepared.template dot<I * step>(values).store_aligned(ptrs[I]), ...);
     }
 
+    // Keep the matrix product inline in both packet loops so the compiler can
+    // hoist invariant coefficients and offsets out of the loop.
+    template <typename Prepared>
+    struct Operation {
+        Masks masks;
+        Prepared prepared;
+
+        template <Precision P>
+        KOKKOS_FORCEINLINE_FUNCTION void operator()(Complex<P>* p) const {
+            apply(p, masks, prepared, std::make_index_sequence<packets>{});
+        }
+    };
+
     template <UpdatableStateVector State>
     static void run(std::uint64_t target_mask,
                     std::uint64_t control_mask,
@@ -91,14 +104,11 @@ struct FixedMatrixKernel {
         constexpr auto label = n == 2   ? "dense_matrix_gate_2x2"
                                : n == 4 ? "dense_matrix_gate_4x4"
                                         : "dense_matrix_gate_8x8";
-        parallel_for_gate_packets<Packet>(
-            label,
-            state,
-            skip_mask,
-            control_value_mask,
-            KOKKOS_LAMBDA(Complex<State::prec> * base_ptr) {
-                apply(base_ptr, masks, prepared, std::make_index_sequence<packets>{});
-            });
+        parallel_for_gate_packets<Packet>(label,
+                                          state,
+                                          skip_mask,
+                                          control_value_mask,
+                                          Operation<decltype(prepared)>{masks, prepared});
     }
 };
 
