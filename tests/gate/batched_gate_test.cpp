@@ -687,10 +687,8 @@ TYPED_TEST(BatchedGateTest, SingleQubitPauliRotationBatchedControls) {
             for (std::uint64_t base = 0; base < expected.size(); ++base) {
                 if ((base & (1ULL << 2)) != 0 || (base & 1ULL) == 0) continue;
                 const std::uint64_t one = base | (1ULL << 2);
-                expected[base] = matrix(0, 0) * initial[b][base] +
-                                 matrix(0, 1) * initial[b][one];
-                expected[one] = matrix(1, 0) * initial[b][base] +
-                               matrix(1, 1) * initial[b][one];
+                expected[base] = matrix(0, 0) * initial[b][base] + matrix(0, 1) * initial[b][one];
+                expected[one] = matrix(1, 0) * initial[b][base] + matrix(1, 1) * initial[b][one];
             }
             for (std::uint64_t i = 0; i < expected.size(); ++i)
                 check_near<Prec>(actual[b][i], expected[i]);

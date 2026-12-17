@@ -38,8 +38,9 @@ struct FixedMatrixKernel {
 
     // Fold from the row pointer so packets can reuse partially computed addresses.
     template <std::size_t I, Precision P, std::size_t... J>
-    KOKKOS_FORCEINLINE_FUNCTION static Complex<P>* packet_ptr(
-        Complex<P>* base, [[maybe_unused]] const Masks& masks, std::index_sequence<J...>) {
+    KOKKOS_FORCEINLINE_FUNCTION static Complex<P>* packet_ptr(Complex<P>* base,
+                                                              [[maybe_unused]] const Masks& masks,
+                                                              std::index_sequence<J...>) {
         return (base + ... + ((I & (1ULL << J)) ? masks[J] : 0ULL));
     }
 
