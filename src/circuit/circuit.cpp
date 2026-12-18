@@ -232,35 +232,66 @@ std::set<std::string> Circuit<Prec>::key_set() const {
 
 template <Precision Prec>
 std::uint64_t Circuit<Prec>::calculate_depth() const {
-    using Depths = std::vector<std::uint64_t>;
-    Depths depths(required_n_qubits());
-    if (depths.empty()) return 0;
-    auto schedule = [](auto&& self, const Circuit& circuit, Depths& steps) -> void {
+    const auto n = required_n_qubits();
+    if (!n) return 0;
+
+    // A snapshot maps input depths to max(input[from] + length) at each output.
+    // Store only reachable paths. Identity paths are implicit since depths never decrease.
+    struct Path {
+        std::uint64_t from, to, length;
+    };
+    std::unordered_map<const Storage*, std::vector<Path>> summaries;
+    using Depth = std::optional<std::uint64_t>;
+    using Depths = std::vector<Depth>;
+    auto saturating_add = [](std::uint64_t a, std::uint64_t b) {
+        // Sequential reuse can double the expanded depth at each nesting level.
+        constexpr auto limit = std::numeric_limits<std::uint64_t>::max();
+        return a > limit - b ? limit : a + b;
+    };
+    auto schedule = [&](auto&& self, const Circuit& circuit, Depths& steps) -> void {
+        auto apply = [&](const Circuit& block, const Depths& input) {
+            auto [it, inserted] = summaries.try_emplace(block._storage.get());
+            auto& paths = it->second;
+            if (inserted) {
+                // Schedule once per active input, leaving all other inputs unreachable.
+                const auto qubits = internal::mask_to_vector(block.required_operand_qubit_mask());
+                for (auto from : qubits) {
+                    Depths column(n);
+                    column[from] = 0;
+                    self(self, block, column);
+                    for (auto to : qubits) {
+                        if (column[to]) paths.push_back({from, to, *column[to]});
+                    }
+                }
+            }
+            for (const auto& [from, to, length] : paths) {
+                if (!input[from]) continue;
+                const Depth candidate = saturating_add(*input[from], length);
+                steps[to] = std::max(steps[to], candidate);
+            }
+        };
         for (const auto& instruction : circuit.instructions()) {
             if (const auto* child = std::get_if<Circuit>(&instruction.operation)) {
-                if (instruction.else_circuit &&
-                    child->_storage != instruction.else_circuit->_storage) {
-                    // Both branches start at the same frontier and are mutually exclusive.
-                    auto other = steps;
-                    self(self, *instruction.else_circuit, other);
-                    self(self, *child, steps);
-                    for (std::size_t i = 0; i < steps.size(); ++i)
-                        steps[i] = std::max(steps[i], other[i]);
-                } else {
-                    self(self, *child, steps);
-                }
+                // Both alternatives contribute to the maximum from the same input.
+                const auto input = steps;
+                apply(*child, input);
+                if (instruction.else_circuit) apply(*instruction.else_circuit, input);
                 continue;
             }
             const auto& gate = std::get<GateWithKey>(instruction.operation);
             const auto operands = gate.index() == 0 ? std::get<0>(gate)->operand_qubit_list()
                                                     : std::get<1>(gate).first->operand_qubit_list();
-            std::uint64_t depth = 0;
+            Depth depth;
             for (auto q : operands) depth = std::max(depth, steps[q]);
-            for (auto q : operands) steps[q] = depth + 1;
+            if (depth) {
+                const auto next = saturating_add(*depth, 1);
+                for (auto q : operands) steps[q] = next;
+            }
         }
     };
+    Depths depths(n, 0);
     schedule(schedule, *this, depths);
-    return *std::ranges::max_element(depths);
+    return std::ranges::max(depths).value();
 }
 
 template <Precision Prec>

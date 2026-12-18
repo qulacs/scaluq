@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <array>
+#include <limits>
 #include <numbers>
 #include <scaluq/circuit/circuit.hpp>
 #include <scaluq/gate/param_gate_factory.hpp>
@@ -314,6 +316,127 @@ TYPED_TEST(NestedCircuitTest, SharedBranchDag) {
         EXPECT_EQ(&std::get<Circuit<Prec>>(block.operation).instructions(),
                   &block.else_circuit->instructions());
     }
+}
+
+TYPED_TEST(NestedCircuitTest, DepthWithDistinctBranchWrappers) {
+    constexpr auto Prec = TestFixture::Prec;
+    Circuit<Prec> circuit;
+    circuit.add_gate(gate::X<Prec>(0));
+    for (int i = 0; i < 30; ++i) {
+        Circuit<Prec> left, right, next;
+        left.add_subcircuit(circuit);
+        right.add_subcircuit(circuit);
+        next.add_conditional_circuit(left, right, 0, true);
+        circuit = next;
+    }
+    EXPECT_EQ(circuit.calculate_depth(), 1);
+}
+
+TYPED_TEST(NestedCircuitTest, DepthWithDistinctIncomingFrontiers) {
+    constexpr auto Prec = TestFixture::Prec;
+    Circuit<Prec> shared, prefix;
+    shared.add_gate(gate::CX<Prec>(0, 1));
+    prefix.add_gate(gate::X<Prec>(0));
+    for (int i = 0; i < 30; ++i) {
+        // Left choices encode a distinct subset sum at qubit 0 before the innermost CX.
+        Circuit<Prec> left, right, next, twice;
+        left.add_subcircuit(prefix);
+        left.add_subcircuit(shared);
+        right.add_gate(gate::CX<Prec>(1, 2));
+        right.add_subcircuit(shared);
+        next.add_conditional_circuit(left, right, i, true);
+        next.add_gate(gate::CX<Prec>(0, 2));
+        shared = next;
+        twice.add_subcircuit(prefix);
+        twice.add_subcircuit(prefix);
+        prefix = twice;
+    }
+    // The all-left path serializes 2^30 - 1 X gates and 31 CX gates on qubit 0.
+    EXPECT_EQ(shared.calculate_depth(), (1ULL << 30) + 30);
+}
+
+TYPED_TEST(NestedCircuitTest, DepthMatchesExpandedPaths) {
+    constexpr auto Prec = TestFixture::Prec;
+    // Keep a separate schedule for every possible sequence of structural branch choices.
+    using Paths = std::vector<std::array<std::uint64_t, 6>>;
+    auto expand = [](auto&& self, const Circuit<Prec>& block, Paths paths) -> Paths {
+        for (const auto& instruction : block.instructions()) {
+            auto other = instruction.condition ? paths : Paths{};
+            if (const auto* child = std::get_if<Circuit<Prec>>(&instruction.operation)) {
+                paths = self(self, *child, std::move(paths));
+                if (instruction.else_circuit)
+                    other = self(self, *instruction.else_circuit, std::move(other));
+            } else {
+                const auto& gate =
+                    std::get<typename Circuit<Prec>::GateWithKey>(instruction.operation);
+                const auto operands = gate.index() == 0
+                                          ? std::get<0>(gate)->operand_qubit_list()
+                                          : std::get<1>(gate).first->operand_qubit_list();
+                for (auto& path : paths) {
+                    std::uint64_t layer = 0;
+                    for (auto q : operands) layer = std::max(layer, path[q] + 1);
+                    for (auto q : operands) path[q] = layer;
+                }
+            }
+            paths.insert(paths.end(), other.begin(), other.end());
+        }
+        return paths;
+    };
+    auto check = [&](const Circuit<Prec>& circuit) {
+        std::uint64_t expected = 0;
+        for (const auto& path : expand(expand, circuit, Paths(1)))
+            expected = std::max(expected, *std::ranges::max_element(path));
+        EXPECT_EQ(circuit.calculate_depth(), expected);
+    };
+
+    Circuit<Prec> empty, a, b, shared;
+    check(empty);
+    a.add_gate(gate::CX<Prec>(0, 1));
+    b.add_gate(gate::CX<Prec>(3, 5));
+    b.add_param_gate(gate::ParamRY<Prec>(5), "theta");
+    shared.add_conditional_circuit(a, b, 0, true);
+    check(shared);
+    shared.add_conditional_circuit(empty, a, 1, true);
+    shared.add_conditional_circuit(b, 2, true);
+    shared.add_gate(gate::CX<Prec>(1, 3));
+    check(shared);
+    for (int i = 0; i < 4; ++i) {
+        Circuit<Prec> left, right, next;
+        left.add_gate(gate::CX<Prec>(0, 2));
+        left.add_subcircuit(shared);
+        right.add_gate(gate::X<Prec>(5));
+        right.add_subcircuit(shared);
+        right.add_gate(gate::CX<Prec>(2, 3));
+        next.add_conditional_circuit(left, right, i + 3, true);
+        shared = next;
+        check(shared);
+    }
+    for (auto q : {0, 1, 2, 3, 5}) {
+        Circuit<Prec> circuit;
+        circuit.add_gate(gate::CX<Prec>(4, q));
+        circuit.add_subcircuit(shared);
+        circuit.add_gate(gate::CCX<Prec>(0, 3, 5));
+        circuit.add_subcircuit(shared);
+        circuit.add_gate(gate::CX<Prec>(q, 4));
+        check(circuit);
+    }
+}
+
+TYPED_TEST(NestedCircuitTest, DepthSaturatesOnSequentialReuse) {
+    constexpr auto Prec = TestFixture::Prec;
+    Circuit<Prec> circuit;
+    circuit.add_gate(gate::X<Prec>(63));
+    for (int i = 0; i < 63; ++i) {
+        Circuit<Prec> twice;
+        twice.add_subcircuit(circuit);
+        twice.add_subcircuit(circuit);
+        circuit = twice;
+    }
+    EXPECT_EQ(circuit.calculate_depth(), std::uint64_t{1} << 63);
+    circuit.add_subcircuit(circuit);
+    EXPECT_EQ(circuit.calculate_depth(), std::numeric_limits<std::uint64_t>::max());
+    circuit.add_gate(gate::CX<Prec>(63, 0));
+    EXPECT_EQ(circuit.calculate_depth(), std::numeric_limits<std::uint64_t>::max());
 }
 
 TYPED_TEST(NestedCircuitTest, NestingLimit) {
