@@ -1,7 +1,6 @@
 # 量子回路
 
 量子回路は {class}`scaluq.Circuit` で表されています。
-量子回路は作用させる {class}`scaluq.Gate` または {class}`scaluq.ParamGate` のインスタンス配列をもちます。
 
 ```{note}
 このセクションでは`Circuit`を`Gate`インスタンスの配列とみなします。`ParamGate`の詳しい説明は、[パラメトリックゲートと量子回路を使う](./param.md)を参照してください。
@@ -72,4 +71,35 @@ circuit.add_gate(X(1, controls=[0]))
 print(circuit.gate_list()) # [H, X, CX]
 print(circuit.n_gates()) # 3
 print(circuit.calculate_depth()) # 2
+```
+
+## `add_subcircuit` / `add_conditional_circuit`
+
+```py
+from scaluq import Circuit, ClassicalRegister, StateVector, gate
+
+flip = Circuit()
+flip.add_gate(gate.X(0))
+flip.add_gate(gate.X(1))
+
+flat = Circuit()
+flat.add_circuit(flip)
+assert flat.n_instructions() == 2
+
+circuit = Circuit()
+circuit.add_subcircuit(flip)
+assert circuit.n_instructions() == 1
+
+flip.add_gate(gate.X(0))
+circuit.add_conditional_circuit(then_circuit=flip, else_circuit=flat,
+                                classical_bit_index=0, expected_value=True)
+then_branch, condition, else_branch = circuit.get_instruction_at(1)
+assert then_branch.n_gates() == 3
+assert else_branch.n_gates() == 2
+
+state = StateVector(2)
+reg = ClassicalRegister(1)
+reg[0] = True
+circuit.update_quantum_state(state, classical_register=reg)
+assert state.get_amplitude_at(1) == 1
 ```

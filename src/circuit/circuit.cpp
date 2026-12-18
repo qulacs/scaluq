@@ -1,4 +1,5 @@
 #include <limits>
+#include <ranges>
 #include <scaluq/circuit/circuit.hpp>
 #include <scaluq/gate/gate_factory.hpp>
 #include <scaluq/gate/merge_gate.hpp>
@@ -7,6 +8,94 @@
 
 namespace scaluq {
 namespace {
+// Structural passes visit both alternatives. Execution selects a branch separately.
+template <bool Reverse = false, Precision Prec, class Visitor>
+void for_each_gate(const Circuit<Prec>& circuit, const Visitor& visit) {
+    auto step = [&](const auto& instruction) {
+        if (const auto* child = std::get_if<Circuit<Prec>>(&instruction.operation)) {
+            for_each_gate<Reverse>(*child, visit);
+            if (instruction.else_circuit) for_each_gate<Reverse>(*instruction.else_circuit, visit);
+        } else {
+            visit(std::get<typename Circuit<Prec>::GateWithKey>(instruction.operation));
+        }
+    };
+    if constexpr (Reverse) {
+        for (const auto& instruction : circuit.instructions() | std::views::reverse)
+            step(instruction);
+    } else {
+        for (const auto& instruction : circuit.instructions()) step(instruction);
+    }
+}
+
+template <Precision Prec, class Parameters>
+void check_parameters(const Circuit<Prec>& circuit,
+                      const Parameters& parameters,
+                      std::uint64_t batch_size = 0) {
+    for_each_gate(circuit, [&](const auto& gate) {
+        if (gate.index() == 0) return;
+        const auto& key = std::get<1>(gate).second;
+        const auto it = parameters.find(key);
+        if (it == parameters.end()) {
+            throw std::runtime_error("Circuit::update_quantum_state: parameter named " + key +
+                                     " is not given.");
+        }
+        if constexpr (requires { it->second.size(); }) {
+            if (it->second.size() != batch_size) {
+                throw std::runtime_error("Circuit::update_quantum_state: parameter size mismatch.");
+            }
+        }
+    });
+}
+
+// Keep one random stream and register throughout the traversal. Unconditional
+// subcircuits use batched kernels. Only conditional blocks split into individual states.
+template <Precision Prec, class Context, class Lookup>
+void execute_instruction(const typename Circuit<Prec>::Instruction& instruction,
+                         Context& context,
+                         const Lookup& lookup) {
+    auto execute = [&](const Circuit<Prec>& circuit) {
+        for (const auto& child : circuit.instructions()) {
+            execute_instruction<Prec>(child, context, lookup);
+        }
+    };
+    if (instruction.condition) {
+        if constexpr (requires { context.states; }) {
+            for (std::uint64_t i = 0; i < context.states->batch_size(); ++i) {
+                auto state = context.states->view_state_vector_at(i);
+                internal::ExecutionContext single{
+                    state, (*context.classical_register)[i], *context.random_engine};
+                execute_instruction<Prec>(
+                    instruction, single, [&](const std::string& key) { return lookup(key)[i]; });
+            }
+            return;
+        } else if (!(*instruction.condition)(*context.classical_register)) {
+            if (instruction.else_circuit) execute(*instruction.else_circuit);
+            return;
+        }
+    }
+    if (const auto* child = std::get_if<Circuit<Prec>>(&instruction.operation)) {
+        execute(*child);
+        return;
+    }
+    const auto& gate = std::get<typename Circuit<Prec>::GateWithKey>(instruction.operation);
+    if (gate.index() == 0) {
+        std::get<0>(gate)->update_quantum_state(context);
+    } else {
+        const auto& [param_gate, key] = std::get<1>(gate);
+        param_gate->update_quantum_state(context, lookup(key));
+    }
+}
+
+// Hold the entry snapshot while a user condition can edit the original circuit.
+template <Precision Prec, class Context, class Parameters>
+void execute_circuit(Circuit<Prec> circuit, Context& context, const Parameters& parameters) {
+    for (const auto& instruction : circuit.instructions()) {
+        execute_instruction<Prec>(instruction, context, [&](const std::string& key) -> const auto& {
+            return parameters.at(key);
+        });
+    }
+}
+
 template <Precision Prec>
 void check_gradient_circuit(const Circuit<Prec>& circuit,
                             const std::map<std::string, double>& parameters) {
@@ -14,12 +103,7 @@ void check_gradient_circuit(const Circuit<Prec>& circuit,
                                  : Prec == Precision::F32 ? 1e-5
                                  : Prec == Precision::F16 ? 0.005
                                                           : 0.02;
-    for (std::uint64_t i = 0; i < circuit.n_gates(); ++i) {
-        if (circuit.get_classical_condition_at(i)) {
-            throw std::invalid_argument(
-                "Expectation gradient does not support classical conditions.");
-        }
-        const auto& entry = circuit.get_gate_at(i);
+    for_each_gate(circuit, [&](const auto& entry) {
         if (entry.index() == 1) {
             const auto& [gate, key] = std::get<1>(entry);
             const auto value = parameters.find(key);
@@ -46,7 +130,7 @@ void check_gradient_circuit(const Circuit<Prec>& circuit,
                     throw std::invalid_argument(
                         "Expectation gradient requires deterministic unitary gates.");
             }
-            continue;
+            return;
         }
         const auto& gate = std::get<0>(entry);
         switch (gate.gate_type()) {
@@ -56,7 +140,7 @@ void check_gradient_circuit(const Circuit<Prec>& circuit,
                     throw std::invalid_argument(
                         "Expectation gradient requires unitary Pauli gates.");
                 }
-                continue;
+                return;
             }
             case GateType::PauliRotation: {
                 const auto rotation = PauliRotationGate<Prec>(gate);
@@ -66,7 +150,7 @@ void check_gradient_circuit(const Circuit<Prec>& circuit,
                     throw std::invalid_argument(
                         "Expectation gradient requires unitary Pauli rotations.");
                 }
-                continue;
+                return;
             }
             case GateType::P0:
             case GateType::P1:
@@ -86,7 +170,7 @@ void check_gradient_circuit(const Circuit<Prec>& circuit,
             case GateType::U3:
                 break;
             default:
-                continue;
+                return;
         }
         const auto matrix = gate->get_matrix();
         if (matrix.rows() != matrix.cols()) {
@@ -101,77 +185,83 @@ void check_gradient_circuit(const Circuit<Prec>& circuit,
                 }
             }
         }
-    }
+    });
 }
 }  // namespace
 
 template <Precision Prec>
-std::set<std::string> Circuit<Prec>::key_set() const {
-    std::set<std::string> key_set;
-    for (auto&& gate : _gate_list) {
-        if (gate.index() == 1) key_set.insert(std::get<1>(gate).second);
+const std::vector<typename Circuit<Prec>::GateWithKey>& Circuit<Prec>::gate_list() const {
+    std::lock_guard lock(_storage->cache_mutex);
+    if (!_storage->flat_gates) {
+        std::vector<GateWithKey> gates;
+        gates.reserve(n_instructions());
+        for (std::uint64_t i = 0; i < n_instructions(); ++i) gates.push_back(get_gate_at(i));
+        _storage->flat_gates.emplace(std::move(gates));
     }
-    return key_set;
+    return *_storage->flat_gates;
+}
+
+template <Precision Prec>
+std::set<std::string> Circuit<Prec>::key_set() const {
+    std::set<std::string> keys;
+    for_each_gate(*this, [&](const auto& gate) {
+        if (gate.index() == 1) keys.insert(std::get<1>(gate).second);
+    });
+    return keys;
 }
 
 template <Precision Prec>
 std::uint64_t Circuit<Prec>::calculate_depth() const {
-    const std::uint64_t n_qubits = required_n_qubits();
-    if (n_qubits == 0) return 0;
-    std::vector<std::uint64_t> filled_step(n_qubits, 0ULL);
-    for (const auto& gate : _gate_list) {
-        std::vector<std::uint64_t> control_qubits =
-            gate.index() == 0 ? std::get<0>(gate)->control_qubit_list()
-                              : std::get<1>(gate).first->control_qubit_list();
-        std::vector<std::uint64_t> target_qubits =
-            gate.index() == 0 ? std::get<0>(gate)->target_qubit_list()
-                              : std::get<1>(gate).first->target_qubit_list();
-        std::uint64_t max_step_amount_target_qubits = 0;
-        for (std::uint64_t control : control_qubits) {
-            if (max_step_amount_target_qubits < filled_step[control]) {
-                max_step_amount_target_qubits = filled_step[control];
+    using Depths = std::vector<std::uint64_t>;
+    Depths depths(required_n_qubits());
+    if (depths.empty()) return 0;
+    auto schedule = [](auto&& self, const Circuit& circuit, Depths& steps) -> void {
+        for (const auto& instruction : circuit.instructions()) {
+            if (const auto* child = std::get_if<Circuit>(&instruction.operation)) {
+                if (instruction.else_circuit) {
+                    // Both branches start at the same frontier and are mutually exclusive.
+                    auto other = steps;
+                    self(self, *instruction.else_circuit, other);
+                    self(self, *child, steps);
+                    for (std::size_t i = 0; i < steps.size(); ++i)
+                        steps[i] = std::max(steps[i], other[i]);
+                } else {
+                    self(self, *child, steps);
+                }
+                continue;
             }
+            const auto& gate = std::get<GateWithKey>(instruction.operation);
+            const auto operands = gate.index() == 0 ? std::get<0>(gate)->operand_qubit_list()
+                                                    : std::get<1>(gate).first->operand_qubit_list();
+            std::uint64_t depth = 0;
+            for (auto q : operands) depth = std::max(depth, steps[q]);
+            for (auto q : operands) steps[q] = depth + 1;
         }
-        for (std::uint64_t target : target_qubits) {
-            if (max_step_amount_target_qubits < filled_step[target]) {
-                max_step_amount_target_qubits = filled_step[target];
-            }
-        }
-        for (std::uint64_t control : control_qubits) {
-            filled_step[control] = max_step_amount_target_qubits + 1;
-        }
-        for (std::uint64_t target : target_qubits) {
-            filled_step[target] = max_step_amount_target_qubits + 1;
-        }
-    }
-    return *std::ranges::max_element(filled_step);
+    };
+    schedule(schedule, *this, depths);
+    return *std::ranges::max_element(depths);
 }
 
 template <Precision Prec>
-void Circuit<Prec>::add_circuit(const Circuit<Prec>& circuit) {
-    _gate_list.reserve(_gate_list.size() + circuit._gate_list.size());
-    _classical_conditions.reserve(_classical_conditions.size() +
-                                  circuit._classical_conditions.size());
-    for (const auto& gate : circuit._gate_list) {
-        _gate_list.push_back(gate);
-    }
-    for (const auto& condition : circuit._classical_conditions) {
-        _classical_conditions.push_back(condition);
-    }
+void Circuit<Prec>::add_circuit(const Circuit& circuit) {
+    const auto source = circuit._storage;
+    detach();
+    auto& dest = _storage->instructions;
+    dest.insert(dest.end(), source->instructions.begin(), source->instructions.end());
 }
+
 template <Precision Prec>
-// The circuit is consumed by moving its elements individually.
-// NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
-void Circuit<Prec>::add_circuit(Circuit<Prec>&& circuit) {
-    _gate_list.reserve(_gate_list.size() + circuit._gate_list.size());
-    _classical_conditions.reserve(_classical_conditions.size() +
-                                  circuit._classical_conditions.size());
-    for (auto&& gate : circuit._gate_list) {
-        _gate_list.push_back(std::move(gate));
+void Circuit<Prec>::add_circuit(Circuit&& circuit) {
+    if (this == &circuit || circuit._storage.use_count() > 1) {
+        add_circuit(circuit);
+        return;
     }
-    for (auto&& condition : circuit._classical_conditions) {
-        _classical_conditions.push_back(std::move(condition));
-    }
+    detach();
+    auto& dest = _storage->instructions;
+    auto& source = circuit._storage->instructions;
+    dest.insert(
+        dest.end(), std::make_move_iterator(source.begin()), std::make_move_iterator(source.end()));
+    circuit = Circuit();
 }
 
 template <Precision Prec>
@@ -195,32 +285,10 @@ void Circuit<Prec>::update_quantum_state(StateVector<Prec, Space>& state,
                                          const std::map<std::string, double>& parameters,
                                          std::optional<std::uint64_t> seed) const {
     check_state_vector_n_qubits(state.n_qubits());
-    for (auto&& gate : _gate_list) {
-        if (gate.index() == 0) continue;
-        const auto& key = std::get<1>(gate).second;
-        if (!parameters.contains(key)) {
-            using namespace std::string_literals;
-            throw std::runtime_error(
-                "Circuit::update_quantum_state(StateVector&, const std::map<std::string, double>&) const: parameter named "s +
-                std::string(key) + "is not given.");
-        }
-    }
+    check_parameters(*this, parameters);
     std::mt19937_64 random_engine(internal::resolve_seed(seed));
     internal::ExecutionContext<Prec, Space> context{state, classical_register, random_engine};
-    for (std::uint64_t idx = 0; idx < _gate_list.size(); ++idx) {
-        const auto& classical_condition = _classical_conditions[idx];
-        if (classical_condition && !(*classical_condition)(classical_register)) {
-            continue;
-        }
-        auto&& gate = _gate_list[idx];
-        if (gate.index() == 0) {
-            const auto& fixed_gate = std::get<0>(gate);
-            fixed_gate->update_quantum_state(context);
-        } else {
-            const auto& [param_gate, key] = std::get<1>(gate);
-            param_gate->update_quantum_state(context, parameters.at(key));
-        }
-    }
+    execute_circuit(*this, context, parameters);
 }
 
 template <Precision Prec>
@@ -244,32 +312,11 @@ void Circuit<Prec>::update_quantum_state(DensityMatrix<Prec, Space>& state,
                                          const std::map<std::string, double>& parameters,
                                          std::optional<std::uint64_t> seed) const {
     check_state_vector_n_qubits(state.n_qubits());
-    for (auto&& gate : _gate_list) {
-        if (gate.index() == 0) continue;
-        const auto& key = std::get<1>(gate).second;
-        if (!parameters.contains(key)) {
-            using namespace std::string_literals;
-            throw std::runtime_error(
-                "Circuit::update_quantum_state(DensityMatrix&, const std::map<std::string, double>&) const: parameter named "s +
-                std::string(key) + "is not given.");
-        }
-    }
+    check_parameters(*this, parameters);
     std::mt19937_64 random_engine(internal::resolve_seed(seed));
     internal::ExecutionContextDensityMatrix<Prec, Space> context{
         state, classical_register, random_engine};
-    for (std::uint64_t idx = 0; idx < _gate_list.size(); ++idx) {
-        const auto& classical_condition = _classical_conditions[idx];
-        if (classical_condition && !(*classical_condition)(classical_register)) {
-            continue;
-        }
-        auto&& gate = _gate_list[idx];
-        if (gate.index() == 0) {
-            std::get<0>(gate)->update_quantum_state(context);
-        } else {
-            const auto& [param_gate, key] = std::get<1>(gate);
-            param_gate->update_quantum_state(context, parameters.at(key));
-        }
-    }
+    execute_circuit(*this, context, parameters);
 }
 
 template <Precision Prec>
@@ -301,50 +348,11 @@ void Circuit<Prec>::update_quantum_state(
             "Circuit::update_quantum_state(StateVectorBatched&, ClassicalRegisterBatched&, ...): "
             "batch size mismatch.");
     }
-    for (auto&& gate : _gate_list) {
-        if (gate.index() == 0) continue;
-        const auto& key = std::get<1>(gate).second;
-        if (!parameters.contains(key)) {
-            using namespace std::string_literals;
-            throw std::runtime_error(
-                "Circuit::update_quantum_state(StateVector&, const std::map<std::string_view, double>&) const: parameter named "s +
-                std::string(key) + "is not given.");
-        }
-        if (parameters.at(key).size() != states.batch_size()) {
-            throw std::runtime_error(
-                "Circuit::update_quantum_state(StateVectorBatched&, const std::map<std::string, "
-                "std::vector<double>>&): parameter size mismatch.");
-        }
-    }
+    check_parameters(*this, parameters, states.batch_size());
     std::mt19937_64 random_engine(internal::resolve_seed(seed));
     internal::ExecutionContextBatched<Prec, Space> context{
         states, classical_register, random_engine};
-    for (std::uint64_t idx = 0; idx < _gate_list.size(); ++idx) {
-        auto&& gate = _gate_list[idx];
-        if (_classical_conditions[idx].has_value()) {
-            for (std::uint64_t batch_index = 0; batch_index < states.batch_size(); ++batch_index) {
-                auto& reg = classical_register[batch_index];
-                if (!_classical_conditions[idx].value()(reg)) continue;
-                auto state = states.view_state_vector_at(batch_index);
-                internal::ExecutionContext<Prec, Space> state_context{state, reg, random_engine};
-                if (gate.index() == 0) {
-                    std::get<0>(gate)->update_quantum_state(state_context);
-                } else {
-                    const auto& [param_gate, key] = std::get<1>(gate);
-                    param_gate->update_quantum_state(state_context,
-                                                     parameters.at(key)[batch_index]);
-                }
-            }
-            continue;
-        }
-        if (gate.index() == 0) {
-            const auto& fixed_gate = std::get<0>(gate);
-            fixed_gate->update_quantum_state(context);
-        } else {
-            const auto& [param_gate, key] = std::get<1>(gate);
-            param_gate->update_quantum_state(context, parameters.at(key));
-        }
-    }
+    execute_circuit(*this, context, parameters);
 }
 
 template void Circuit<internal::Prec>::update_quantum_state<ExecutionSpace::Host>(
@@ -437,47 +445,34 @@ template void Circuit<internal::Prec>::update_quantum_state<ExecutionSpace::Defa
     const std::map<std::string, double>& parameters,
     std::optional<std::uint64_t> seed) const;
 #endif  // SCALUQ_USE_DEVICE
-
-template <Precision Prec>
-Circuit<Prec> Circuit<Prec>::copy() const {
-    Circuit<Prec> ccircuit;
-    ccircuit._gate_list.reserve(_gate_list.size());
-    for (auto&& gate : _gate_list) {
-        if (gate.index() == 0)
-            ccircuit._gate_list.push_back(std::get<0>(gate));
-        else {
-            const auto& [param_gate, key] = std::get<1>(gate);
-            ccircuit._gate_list.push_back(std::make_pair(param_gate, key));
-        }
-    }
-    ccircuit._classical_conditions = _classical_conditions;
-    return ccircuit;
-}
 
 template <Precision Prec>
 Circuit<Prec> Circuit<Prec>::get_inverse() const {
-    Circuit<Prec> icircuit;
-    icircuit._gate_list.reserve(_gate_list.size());
-    icircuit._classical_conditions.reserve(_classical_conditions.size());
-    for (std::uint64_t idx = 0; idx < _gate_list.size(); ++idx) {
-        auto&& gate = _gate_list[_gate_list.size() - 1 - idx];
-        if (gate.index() == 0)
-            icircuit._gate_list.push_back(std::get<0>(gate)->get_inverse());
-        else {
-            const auto& [param_gate, key] = std::get<1>(gate);
-            icircuit._gate_list.push_back(std::make_pair(param_gate->get_inverse(), key));
+    Circuit inverse;
+    inverse._storage->instructions.reserve(n_instructions());
+    for (const auto& instruction : instructions() | std::views::reverse) {
+        if (instruction.condition) {
+            throw std::runtime_error("Circuit::get_inverse: classical conditions are unsupported.");
         }
-        icircuit._classical_conditions.push_back(
-            _classical_conditions[_classical_conditions.size() - 1 - idx]);
+        if (const auto* child = std::get_if<Circuit>(&instruction.operation)) {
+            inverse.add_subcircuit(child->get_inverse());
+            continue;
+        }
+        const auto& gate = std::get<GateWithKey>(instruction.operation);
+        if (gate.index() == 0) {
+            inverse.add_gate(std::get<0>(gate)->get_inverse());
+        } else {
+            const auto& [param_gate, key] = std::get<1>(gate);
+            inverse.add_param_gate(param_gate->get_inverse(), key);
+        }
     }
-    return icircuit;
+    return inverse;
 }
 
 template <Precision Prec>
 template <ExecutionSpace Space>
 void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
-    std::vector<GateWithKey> new_gate_list;  // result
-    std::vector<std::optional<ClassicalCondition>> new_classical_conditions;
+    Circuit result;
     double global_phase = 0.;
     std::vector<Gate<Prec>> gate_pool;  // waitlist for merge or push
     constexpr std::uint64_t NO_GATES = std::numeric_limits<std::uint64_t>::max();
@@ -491,14 +486,12 @@ void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
         else
             return std::get<1>(gate_with_key).first->operand_qubit_list();
     };
-    auto push = [&](const GateWithKey& gate_with_key,
-                    std::optional<ClassicalCondition> condition = std::nullopt) {
+    auto push = [&](const GateWithKey& gate_with_key) {
         // clear waitlist and push gate to result
         for (std::uint64_t operand : get_operand_list(gate_with_key)) {
             waiting_gate_idx_at_qubit[operand] = NO_GATES;
         }
-        new_gate_list.push_back(gate_with_key);
-        new_classical_conditions.push_back(std::move(condition));
+        result.append({gate_with_key});
     };
     auto wait = [&](const Gate<Prec>& gate) {
         // wait for merge or push
@@ -533,16 +526,42 @@ void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
         return newly_applied_qubits;
     };
 
-    for (std::uint64_t idx = 0; idx < _gate_list.size(); ++idx) {
-        const GateWithKey& gate_with_key = _gate_list[idx];
-        const auto& classical_condition = _classical_conditions[idx];
-        if (classical_condition.has_value() || gate_with_key.index() == 1 ||
-            std::get<0>(gate_with_key).gate_type() == GateType::Probabilistic ||
-            std::get<0>(gate_with_key).gate_type() == GateType::Measurement) {
-            // ParamGate, Probabilistic, Gate with classical branches, and Measurement cannot be
-            // merged with others
+    auto flush = [&] {
+        std::vector<std::uint64_t> pending;
+        for (auto idx : waiting_gate_idx_at_qubit) {
+            if (idx != NO_GATES) pending.push_back(idx);
+        }
+        std::ranges::sort(pending);
+        pending.erase(std::ranges::unique(pending).begin(), pending.end());
+        for (auto idx : pending) {
+            push(gate_pool[idx]);
+        }
+        gate_pool.clear();
+        if (std::abs(global_phase) > 1e-12) result.add_gate(gate::GlobalPhase<Prec>(global_phase));
+        global_phase = 0.;
+    };
+
+    for (const auto& instruction : instructions()) {
+        if (std::holds_alternative<Circuit>(instruction.operation)) {
+            flush();
+            auto block = instruction;
+            std::get<Circuit>(block.operation).template optimize<Space>(max_block_size);
+            if (block.else_circuit) block.else_circuit->template optimize<Space>(max_block_size);
+            result.append(std::move(block));
+            continue;
+        }
+        const auto& gate_with_key = std::get<GateWithKey>(instruction.operation);
+        if (instruction.condition ||
+            (gate_with_key.index() == 0 &&
+             std::get<0>(gate_with_key).gate_type() == GateType::Measurement)) {
+            flush();
+            result.append(instruction);
+            continue;
+        }
+        if (gate_with_key.index() == 1 ||
+            std::get<0>(gate_with_key).gate_type() == GateType::Probabilistic) {
             push_waiting_gates(gate_with_key);
-            push(gate_with_key, classical_condition);
+            push(gate_with_key);
             continue;
         }
         const Gate<Prec>& gate = std::get<0>(gate_with_key);
@@ -621,20 +640,8 @@ void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
             wait(gate);
         }
     }
-    std::vector<std::uint64_t> finally_waiting_gate_indices;
-    for (std::uint64_t idx : waiting_gate_idx_at_qubit) {
-        if (idx != NO_GATES) finally_waiting_gate_indices.push_back(idx);
-    }
-    std::ranges::sort(finally_waiting_gate_indices);
-    finally_waiting_gate_indices.erase(std::ranges::unique(finally_waiting_gate_indices).begin(),
-                                       finally_waiting_gate_indices.end());
-    for (std::uint64_t idx : finally_waiting_gate_indices) {
-        new_gate_list.push_back(gate_pool[idx]);
-        new_classical_conditions.push_back(std::nullopt);
-    }
-    if (std::abs(global_phase) > 1e-12) push(gate::GlobalPhase<Prec>(global_phase));
-    _gate_list.swap(new_gate_list);
-    _classical_conditions.swap(new_classical_conditions);
+    flush();
+    _storage.swap(result._storage);
 }
 template void Circuit<internal::Prec>::optimize<ExecutionSpace::Host>(std::uint64_t max_block_size);
 template void Circuit<internal::Prec>::optimize<ExecutionSpace::HostSerial>(
@@ -668,7 +675,7 @@ std::vector<std::pair<StateVector<Prec, Space>, std::int64_t>> Circuit<Prec>::si
     states.set_state_vector_at(0, initial_state);
     std::vector<std::uint64_t> scounts{sampling_count}, new_scounts;
 
-    for (auto& g : _gate_list) {
+    for_each_gate(*this, [&](const GateWithKey& g) {
         std::vector<double> probs;
         std::vector<GateWithKey> gates;
         if (g.index() == 0) {
@@ -745,7 +752,7 @@ std::vector<std::pair<StateVector<Prec, Space>, std::int64_t>> Circuit<Prec>::si
         }
         states = new_states;
         scounts.swap(new_scounts);
-    }
+    });
     std::vector<std::pair<StateVector<Prec, Space>, std::int64_t>> result;
     result.reserve(states.batch_size());
     for (std::uint64_t i = 0; i < states.batch_size(); ++i) {
@@ -779,10 +786,10 @@ Circuit<internal::Prec>::simulate_noise<ExecutionSpace::Default>(
 template <Precision Prec>
 std::uint64_t Circuit<Prec>::required_n_qubits() const {
     std::uint64_t operand_mask = 0;
-    for (const auto& gate : _gate_list) {
+    for_each_gate(*this, [&](const GateWithKey& gate) {
         operand_mask |= gate.index() == 0 ? std::get<0>(gate)->operand_qubit_mask()
                                           : std::get<1>(gate).first->operand_qubit_mask();
-    }
+    });
     return std::bit_width(operand_mask);
 }
 
@@ -796,11 +803,12 @@ void Circuit<Prec>::check_state_vector_n_qubits(std::uint64_t n_qubits) const {
 
 template <Precision Prec>
 bool Circuit<Prec>::has_classical_instructions() const {
-    if (std::ranges::any_of(_classical_conditions,
-                            [](const auto& condition) { return condition.has_value(); })) {
-        return true;
-    }
-    return std::ranges::any_of(_gate_list, [](const GateWithKey& gate) {
+    return std::ranges::any_of(instructions(), [](const Instruction& instruction) {
+        if (instruction.condition) return true;
+        if (const auto* child = std::get_if<Circuit>(&instruction.operation)) {
+            return child->has_classical_instructions();
+        }
+        const auto& gate = std::get<GateWithKey>(instruction.operation);
         return gate.index() == 0 && std::get<0>(gate).gate_type() == GateType::Measurement;
     });
 }
@@ -814,12 +822,15 @@ std::unordered_map<std::string, double> Circuit<Prec>::compute_expectation_gradi
     StateVector<Prec, Space>& state,
     StateVector<Prec, Space>& bistate,
     const std::map<std::string, double>& parameters) {
+    if (has_classical_instructions()) {
+        throw std::invalid_argument(
+            "Expectation gradient does not support classical instructions.");
+    }
     check_gradient_circuit(*this, parameters);
     if (state.n_qubits() != bistate.n_qubits()) {
         throw std::invalid_argument("Expectation gradient: state dimensions must match.");
     }
     check_state_vector_n_qubits(state.n_qubits());
-    const std::uint64_t n_gates = this->n_gates();
 
     std::unordered_map<std::string, double> gradient;
     const auto& key_set = this->key_set();
@@ -830,9 +841,7 @@ std::unordered_map<std::string, double> Circuit<Prec>::compute_expectation_gradi
 
     StateVector<Prec, Space> Astate(state.n_qubits());
 
-    for (std::int64_t i = static_cast<std::int64_t>(n_gates) - 1; i >= 0; i--) {
-        const auto& cur_gate = this->get_gate_at(static_cast<std::uint64_t>(i));
-
+    for_each_gate<true>(*this, [&](const GateWithKey& cur_gate) {
         if (cur_gate.index() == 1) {
             const auto& [pgate, key] = std::get<1>(cur_gate);
 
@@ -911,7 +920,7 @@ std::unordered_map<std::string, double> Circuit<Prec>::compute_expectation_gradi
             inv->update_quantum_state(bistate, param);
             inv->update_quantum_state(state, param);
         }
-    }
+    });
     return gradient;
 }
 template std::unordered_map<std::string, double>
