@@ -334,21 +334,76 @@ public:
 
     static SimdComplex zero() { return SimdComplex(hn::Zero(Tag{})); }
 
-    static SimdComplex load_aligned(const Complex<P>* ptr) {
-        const auto data = hn::Load(StorageTag{}, reinterpret_cast<const Storage*>(ptr));
+private:
+    static SimdComplex from_storage(hn::Vec<StorageTag> data) {
         if constexpr (std::is_same_v<Scalar, Storage>)
             return SimdComplex(data);
         else
             return SimdComplex(hn::PromoteTo(Tag{}, data));
     }
 
-    void store_aligned(Complex<P>* ptr) const {
-        auto* dest = reinterpret_cast<Storage*>(ptr);
+    hn::Vec<StorageTag> to_storage() const {
         if constexpr (std::is_same_v<Scalar, Storage>)
-            hn::Store(_data, StorageTag{}, dest);
+            return _data;
         else
-            hn::Store(hn::DemoteTo(StorageTag{}, _data), StorageTag{}, dest);
+            return hn::DemoteTo(StorageTag{}, _data);
     }
+
+public:
+    static SimdComplex load_aligned(const Complex<P>* ptr) {
+        return from_storage(hn::Load(StorageTag{}, reinterpret_cast<const Storage*>(ptr)));
+    }
+
+    void store_aligned(Complex<P>* ptr) const {
+        hn::Store(to_storage(), StorageTag{}, reinterpret_cast<Storage*>(ptr));
+    }
+
+    // Split at each free qubit until each memory access covers exactly one
+    // complex pair. Intervening amplitudes may belong to another worker.
+    class Packed {
+        std::array<std::uint64_t, std::countr_zero(complex_lanes)> _bits;
+
+        template <typename D>
+        HWY_INLINE hn::Vec<D> pack(D d, const Complex<P>* p) const {
+            constexpr auto count = hn::MaxLanes(D{}) / 2;
+            if constexpr (count == 1) {
+                return hn::LoadU(d, reinterpret_cast<const Storage*>(p));
+            } else {
+                const hn::Half<D> half;
+                const auto offset = _bits[std::countr_zero(count) - 1];
+                return hn::Combine(d, pack(half, p + offset), pack(half, p));
+            }
+        }
+
+        template <typename D>
+        HWY_INLINE void unpack(D d, hn::Vec<D> v, Complex<P>* p) const {
+            constexpr auto count = hn::MaxLanes(D{}) / 2;
+            if constexpr (count == 1) {
+                hn::StoreU(v, d, reinterpret_cast<Storage*>(p));
+            } else {
+                const hn::Half<D> half;
+                const auto offset = _bits[std::countr_zero(count) - 1];
+                unpack(half, hn::LowerHalf(half, v), p);
+                unpack(half, hn::UpperHalf(half, v), p + offset);
+            }
+        }
+
+    public:
+        explicit Packed(std::uint64_t skip_mask) {
+            auto free = ~skip_mask;
+            for (auto& bit : _bits) {
+                bit = free & -free;
+                free &= free - 1;
+            }
+        }
+        HWY_INLINE SimdComplex load(const Complex<P>* p) const {
+            return from_storage(pack(StorageTag{}, p));
+        }
+        HWY_INLINE void store(Complex<P>* p, SimdComplex value) const {
+            unpack(StorageTag{}, value.to_storage(), p);
+        }
+        HWY_INLINE void store(Complex<P>* p, ZeroExpression) const { store(p, zero()); }
+    };
 
     // (re, im) -> (-im, re). Kept as a separate step so that the compiler can share it between all
     // matrix rows that multiply the same vector.

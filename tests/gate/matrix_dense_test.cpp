@@ -111,6 +111,63 @@ TYPED_TEST(GeneralDenseMatrixTest, TargetsControlsAndBatches) {
     check_general_dense<TestFixture::Prec, TestFixture::Space, true>();
 }
 
+TYPED_TEST(GeneralDenseMatrixTest, LowControlsPreserveInactiveStorage) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    using Value = internal::Complex<P>;
+    using Bytes = std::array<std::byte, sizeof(Value)>;
+    using Indices = std::vector<std::uint64_t>;
+    constexpr unsigned qubits = 8;
+    auto single = StateVector<P, S>::uninitialized_state(qubits);
+    auto batch = StateVectorBatched<P, S>::uninitialized_state(3, qubits);
+    for (const Indices& controls : {Indices{0}, {1}, {0, 1}, {0, 1, 2}, {0, 1, 2, 3, 4}}) {
+        for (const Indices& targets : {Indices{}, {7}, {6, 7}, {5, 6, 7}, {1, 2}, {2, 5}}) {
+            const auto mask = [](const Indices& bits) {
+                std::uint64_t result = 0;
+                for (auto bit : bits) result |= 1ULL << bit;
+                return result;
+            };
+            const auto cm = mask(controls);
+            const auto tm = mask(targets);
+            if (tm & cm) continue;
+            // An exact complex permutation exposes lane swaps even in BF16.
+            const auto n = 1U << targets.size();
+            ComplexMatrix matrix = ComplexMatrix::Zero(n, n);
+            for (unsigned i = 0; i < n; ++i) matrix(i, i ^ (n - 1)) = StdComplex(0, 1);
+            for (unsigned value : {0, 1}) {
+                auto gate = gate::DenseMatrix<P, S>(
+                    targets, matrix, controls, Indices(controls.size(), value));
+                const auto check = [&](auto& state) {
+                    auto data = Kokkos::create_mirror(state._raw);
+                    const auto at = [&](std::size_t i) -> decltype(auto) {
+                        if constexpr (decltype(data)::rank() == 1)
+                            return data(i);
+                        else
+                            return data(i >> qubits, i % state.dim());
+                    };
+                    std::vector<Value> input(state.flat_dim());
+                    for (std::size_t i = 0; i < input.size(); ++i)
+                        at(i) = input[i] = Value(i % 251, i % 7 ? i % 127 : -0.);
+                    Kokkos::deep_copy(state._raw, data);
+                    gate->update_quantum_state(state);
+                    Kokkos::deep_copy(data, state._raw);
+                    for (std::size_t i = 0; i < input.size(); ++i) {
+                        if ((i & cm) == (value ? cm : 0)) {
+                            const auto x = static_cast<StdComplex>(input[i ^ tm]);
+                            ASSERT_EQ(static_cast<StdComplex>(at(i)),
+                                      StdComplex(-x.imag(), x.real()));
+                        } else {
+                            ASSERT_EQ(std::bit_cast<Bytes>(at(i)), std::bit_cast<Bytes>(input[i]));
+                        }
+                    }
+                };
+                check(single);
+                check(batch);
+            }
+        }
+    }
+}
+
 TYPED_TEST(GeneralDenseMatrixTest, BatchedCancellationAcrossLaneLayouts) {
     constexpr auto P = TestFixture::Prec;
     constexpr auto S = TestFixture::Space;

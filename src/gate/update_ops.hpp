@@ -37,6 +37,20 @@ inline bool can_use_gate_simd(std::uint64_t skip_mask, const State& state) {
     return can_use_gate_simd_for<SimdComplex<State::prec>>(skip_mask, state);
 }
 
+template <typename Packet>
+struct AlignedGateAccess {
+    KOKKOS_FORCEINLINE_FUNCTION Packet load(const auto* p) const { return Packet::load_aligned(p); }
+    KOKKOS_FORCEINLINE_FUNCTION void store(auto* p, const auto& value) const {
+        value.store_aligned(p);
+    }
+};
+
+template <typename State>
+    requires supports_gate_simd<State>
+inline bool can_pack_gate(std::uint64_t skip_mask, const State& state) {
+    return (state.dim() >> std::popcount(skip_mask)) >= SimdComplex<State::prec>::complex_lanes;
+}
+
 template <typename Packet, UpdatableStateVector State, typename Op>
 void parallel_for_gate_packets(const char* label,
                                const State& state,
@@ -72,10 +86,16 @@ void parallel_for_gate_packets(const char* label,
                 for (auto g = begin; g < end; ++g) local_tile(g, local, first);
             });
         };
-        // A low control can leave only one or two consecutive scalar packets.
-        // Keep the low bits fixed and tile the free bits above them instead.
-        const auto low_skips = lanes == 1 ? skip_mask & (max_packets - 1) : 0;
-        const auto stride = lanes * std::bit_ceil(low_skips + 1);
+        std::uint64_t stride = lanes;
+        if constexpr (lanes == 1) {
+            // Tile above low controls that leave only short scalar runs.
+            stride = std::bit_ceil((skip_mask & (max_packets - 1)) + 1);
+        } else if (skip_mask & (lanes - 1)) {
+            // A packed packet spans through its highest free bit. Start the
+            // next packet above it, even for nonadjacent free bits.
+            stride = std::bit_ceil(insert_zero_at_mask_positions(lanes - 1, skip_mask) + 1);
+        }
+        const auto low_skips = skip_mask & (stride - 1);
         const auto rest = skip_mask ^ low_skips;
         const auto span = rest ? rest & -rest : state.dim();
         const auto packets = std::min<std::uint64_t>(span / stride, max_packets);

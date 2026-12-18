@@ -54,10 +54,11 @@ struct FixedMatrixKernel {
             return Kokkos::Array<Packet, n>{column<Cols>(input)...};
     }
 
-    template <Precision P, typename Prepared, std::size_t... I>
+    template <Precision P, typename Prepared, typename Access, std::size_t... I>
     KOKKOS_FORCEINLINE_FUNCTION static void apply(Complex<P>* base_ptr,
                                                   const Masks& masks,
                                                   const Prepared& prepared,
+                                                  const Access& access,
                                                   std::index_sequence<I...>) {
         using OuterBits = std::make_index_sequence<outer_bits>;
         // Outer target bits are clear throughout the tile and below the batch bits.
@@ -66,30 +67,32 @@ struct FixedMatrixKernel {
             packet_ptr<I>(base_ptr, masks, OuterBits{})...};
         // Load all inputs before the first in-place store. Each packet supplies
         // step columns, paired with the lane-selected coefficients of one row.
-        const Kokkos::Array<Packet, packets> input{Packet::load_aligned(ptrs[I])...};
+        const Kokkos::Array<Packet, packets> input{access.load(ptrs[I])...};
         const auto& values = columns(input, std::make_index_sequence<n>{});
-        (prepared.template dot<I * step>(values).store_aligned(ptrs[I]), ...);
+        (access.store(ptrs[I], prepared.template dot<I * step>(values)), ...);
     }
 
     // Keep the matrix product inline in both packet loops so the compiler can
     // hoist invariant coefficients and offsets out of the loop.
-    template <typename Prepared>
+    template <typename Prepared, typename Access>
     struct Operation {
         Masks masks;
         Prepared prepared;
+        Access access;
 
         template <Precision P>
         KOKKOS_FORCEINLINE_FUNCTION void operator()(Complex<P>* p) const {
-            apply(p, masks, prepared, std::make_index_sequence<packets>{});
+            apply(p, masks, prepared, access, std::make_index_sequence<packets>{});
         }
     };
 
-    template <UpdatableStateVector State>
+    template <UpdatableStateVector State, typename Access = AlignedGateAccess<Packet>>
     static void run(std::uint64_t target_mask,
                     std::uint64_t control_mask,
                     std::uint64_t control_value_mask,
                     const FixedMatrix<State::prec, n>& matrix,
-                    State& state) {
+                    State& state,
+                    Access access = {}) {
         constexpr std::uint64_t lane_targets = (0ULL | ... | (1ULL << Bits));
         std::uint64_t outer_targets = packets == 1 ? 0 : target_mask ^ lane_targets;
         const auto skip_mask = outer_targets | control_mask;
@@ -104,11 +107,12 @@ struct FixedMatrixKernel {
         constexpr auto label = n == 2   ? "dense_matrix_gate_2x2"
                                : n == 4 ? "dense_matrix_gate_4x4"
                                         : "dense_matrix_gate_8x8";
-        parallel_for_gate_packets<Packet>(label,
-                                          state,
-                                          skip_mask,
-                                          control_value_mask,
-                                          Operation<decltype(prepared)>{masks, prepared});
+        parallel_for_gate_packets<Packet>(
+            label,
+            state,
+            skip_mask,
+            control_value_mask,
+            Operation<decltype(prepared), Access>{masks, prepared, access});
     }
 };
 
@@ -128,6 +132,18 @@ void fixed_dense_matrix_gate(std::uint64_t target_mask,
                     FixedMatrixKernel<Rows, Packet, Bits...>::run(
                         target_mask, control_mask, control_value_mask, matrix, state);
                 });
+            return;
+        }
+        // Exclude every target from the lane bits so the ordinary outer-target
+        // product operates on independent columns of the state.
+        if (can_pack_gate(target_mask | control_mask, state)) {
+            FixedMatrixKernel<Rows, Packet>::run(
+                target_mask,
+                control_mask,
+                control_value_mask,
+                matrix,
+                state,
+                typename Packet::Packed(target_mask | control_mask));
             return;
         }
     }
