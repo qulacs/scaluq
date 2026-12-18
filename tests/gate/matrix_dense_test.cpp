@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
 #include <scaluq/gate/gate_factory.hpp>
 
 #include "../../src/gate/update_ops.hpp"
@@ -108,5 +109,67 @@ void check_general_dense() {
 TYPED_TEST(GeneralDenseMatrixTest, TargetsControlsAndBatches) {
     check_general_dense<TestFixture::Prec, TestFixture::Space, false>();
     check_general_dense<TestFixture::Prec, TestFixture::Space, true>();
+}
+
+TYPED_TEST(GeneralDenseMatrixTest, BatchedCancellationAcrossLaneLayouts) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    using State = StateVectorBatched<P, S>;
+    constexpr std::uint64_t lanes = [] {
+        if constexpr (internal::supports_gate_simd<State>)
+            return internal::SimdComplex<P>::complex_lanes;
+        else
+            return 1;
+    }();
+
+    // The parity-weighted sum of any affine function of four bits vanishes. Only
+    // the scaled bitwise complement survives this non-unitary matrix product.
+    const StdComplex scale(0.5, 0.25);
+    ComplexMatrix matrix(16, 16);
+    for (int r = 0; r < 16; ++r) {
+        for (unsigned c = 0; c < 16; ++c)
+            matrix(r, c) = std::popcount(c) % 2 ? StdComplex(-1, 1) : StdComplex(1, -1);
+        matrix(r, r ^ 15) += scale;
+    }
+    const auto mat = convert_external_matrix_to_internal_matrix<P, S>(matrix);
+
+    // K = 1, 2, 4, including non-contiguous lane bits {0, 2} on wide vectors.
+    // Fill all bits between the packet and the control to get one block per batch.
+    for (std::uint64_t low : {0, 1, 3, 5}) {
+        if (low >= lanes) continue;
+        const auto control = lanes << (4 - std::popcount(low));
+        const auto targets = (control - lanes) | low;
+        const auto qubits = std::bit_width(control);
+        struct Case {
+            unsigned batch;
+            std::uint64_t mask, value;
+        };
+        for (auto [batch, mask, value] : {Case{0, 0, 0},
+                                          Case{1, control, 0},
+                                          Case{1, control, control},
+                                          Case{1, 0, 0},
+                                          Case{2, control, control},
+                                          Case{3, control, control}}) {
+            std::vector<std::vector<StdComplex>> input(batch, std::vector<StdComplex>(2 * control));
+            for (unsigned b = 0; b < batch; ++b)
+                for (std::size_t i = 0; i < input[b].size(); ++i)
+                    input[b][i] = StdComplex(std::popcount(i & 0x133) - 2 + static_cast<int>(b),
+                                             std::popcount(i & 0xcc) - 2);
+            auto state = State::uninitialized_state(batch, qubits);
+            state.load(input);
+            multi_dense_matrix_gate(targets, mask, value, mat, state);
+            const auto actual = state.get_amplitudes();
+            ASSERT_EQ(actual.size(), batch);
+            for (unsigned b = 0; b < batch; ++b) {
+                for (std::size_t i = 0; i < input[b].size(); ++i) {
+                    const auto expected =
+                        (i & mask) == value ? scale * input[b][i ^ targets] : input[b][i];
+                    ASSERT_EQ(actual[b][i], expected)
+                        << "targets=" << targets << " controls=" << mask << " value=" << value
+                        << " batch=" << b << " index=" << i;
+                }
+            }
+        }
+    }
 }
 }  // namespace

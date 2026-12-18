@@ -70,11 +70,14 @@ class SimdComplex {
     Simd _data;
 
     static Scalar convert(Float<P> value) {
-        // Only native F16 computes in a 16-bit Highway type. Both promoted formats
-        // convert the state scalar directly to float, including BF16 coefficients.
         if constexpr (std::is_same_v<Scalar, hwy::float16_t>)
             return hwy::float16_t::FromBits(std::bit_cast<std::uint16_t>(value));
-        else
+        else if constexpr (P == Precision::BF16) {
+            // BF16 stores the high 16 bits of float. Widen inline so conversion calls
+            // do not spill the live SIMD accumulators on GCC.
+            const auto bits = static_cast<std::uint32_t>(std::bit_cast<std::uint16_t>(value));
+            return std::bit_cast<float>(bits << 16);
+        } else
             return static_cast<Scalar>(value);
     }
 
@@ -130,6 +133,24 @@ public:
         Coef(const Simd& real, const Simd& imag) : _real(real), _imag(imag) {}
 
     public:
+        // A full packet of distinct coefficients can be loaded as complex pairs.
+        // Widen once before duplicating the components to avoid spilling scalar
+        // conversions and broadcast temporaries on AVX2.
+        static Coef from_lanes(const auto&... values)
+            requires(std::is_same_v<Scalar, float> && sizeof...(values) == complex_lanes)
+        {
+            using Pair = std::conditional_t<sizeof(Storage) == 2, std::uint32_t, std::uint64_t>;
+            const hn::Repartition<Pair, StorageTag> d;
+            const std::array pairs{std::bit_cast<Pair>(values)...};
+            const auto raw = hn::BitCast(StorageTag{}, hn::LoadU(d, pairs.data()));
+            const auto v = [&] {
+                if constexpr (std::is_same_v<Scalar, Storage>)
+                    return raw;
+                else
+                    return hn::PromoteTo(Tag{}, raw);
+            }();
+            return Coef(hn::DupEven(v), hn::DupOdd(v));
+        }
         static Coef splat(const Complex<P>& coef) {
             return Coef(broadcast(convert(coef.real())), broadcast(convert(coef.imag())));
         }
@@ -283,6 +304,16 @@ private:
     };
 
 public:
+    class DotAcc {
+        Dot<true, true> _sum;
+
+    public:
+        DotAcc() : _sum{hn::Zero(Tag{}), hn::Zero(Tag{})} {}
+
+        void fma(const Coef& coef, const SimdComplex& value) { _sum = _sum.add(coef, value._data); }
+        SimdComplex finish() const { return _sum.finish(); }
+    };
+
     // Explicit operands avoid a redundant AVX2 stack store for in-lane pairs.
     static auto dot_row(const Kokkos::Array<SimdComplex, 2>& v, const Coef& a, const Coef& b) {
         return Dot<false, false>{}.add(a, v[0]._data).add(b, v[1]._data).finish();

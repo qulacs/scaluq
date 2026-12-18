@@ -8,45 +8,69 @@
 namespace scaluq::internal {
 
 namespace {
-// Lane targets are the least significant matrix-index bits. XOR each subset
-// into the input lanes and select the corresponding matrix entry per output lane.
 #ifdef SCALUQ_HAS_HOST_SIMD
-template <std::size_t Xor, UpdatableStateVector State, std::size_t... Bits>
-KOKKOS_INLINE_FUNCTION auto dense_simd_accumulate(const Matrix<State::prec, State::space>& matrix,
-                                                  std::uint64_t r,
-                                                  std::uint64_t c,
-                                                  const SimdComplex<State::prec>& input,
-                                                  const SimdComplex<State::prec>& sum,
-                                                  std::index_sequence<Bits...> bits) {
-    using Simd = SimdComplex<State::prec>;
-    using Coef = typename Simd::Coef;
-    constexpr auto inner_dim = 1ULL << sizeof...(Bits);
-    const auto coef = [&]<std::size_t... I>(std::index_sequence<I...>) {
-        return Coef::template select_complex_lane_bits<Bits...>({matrix(r + I, c + (I ^ Xor))...});
-    }(std::make_index_sequence<inner_dim>{});
-    const auto value = [&] {
-        if constexpr (Xor == 0)
-            return input;
-        else {
-            constexpr std::uint64_t lane_xor = [] {
-                std::uint64_t result = 0;
-                std::size_t position = 0;
-                ((result |= ((Xor >> position++) & 1ULL) << Bits), ...);
-                return result;
-            }();
-            return input.template permute_complex_lanes_xor<lane_xor>();
-        }
-    }();
-    const auto next = coef.fma(value, sum);
-    if constexpr (Xor + 1 < inner_dim)
-        return dense_simd_accumulate<Xor + 1, State>(matrix, r, c, input, next, bits);
-    else
-        return next;
+template <std::size_t N, typename Fn>
+HWY_INLINE void dense_for(const Fn& fn) {
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+        (fn.template operator()<I>(), ...);
+    }(std::make_index_sequence<N>{});
 }
 
-template <typename Simd, std::size_t... Rows>
-KOKKOS_INLINE_FUNCTION auto dense_simd_zeros(const Simd& zero, std::index_sequence<Rows...>) {
-    return Kokkos::Array<Simd, sizeof...(Rows)>{(static_cast<void>(Rows), zero)...};
+// Expand a matrix-column XOR into the corresponding (possibly sparse) lane bits.
+template <std::size_t Xor, std::size_t... Bits>
+constexpr std::size_t dense_lane_xor() {
+    std::size_t result = 0;
+    std::size_t position = 0;
+    ((result |= ((Xor >> position++) & 1ULL) << Bits), ...);
+    return result;
+}
+
+template <typename Coef, std::size_t Xor, typename MatrixType, std::size_t... Bits>
+HWY_INLINE auto dense_coef(const MatrixType& matrix,
+                           std::uint64_t r,
+                           std::uint64_t c,
+                           std::index_sequence<Bits...>) {
+    if constexpr (sizeof...(Bits) == 0) {
+        return Coef::splat(matrix(r, c));
+    } else {
+        // Lane targets occupy the low matrix-index bits in ascending qubit order.
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            if constexpr (requires { Coef::from_lanes(matrix(r + I, c)...); })
+                return Coef::from_lanes(matrix(r + I, c + (I ^ Xor))...);
+            else
+                return Coef::template select_complex_lane_bits<Bits...>(
+                    {matrix(r + I, c + (I ^ Xor))...});
+        }(std::make_index_sequence<1ULL << sizeof...(Bits)>{});
+    }
+}
+
+// Each coefficient feeds both state blocks. Two rows by two blocks keep eight
+// independent real/imaginary accumulators live on AVX2, with room for shuffles.
+template <typename Simd, std::size_t Rows, std::size_t Blocks, std::size_t... Bits>
+HWY_INLINE void dense_dot(typename Simd::DotAcc (&sums)[Rows][Blocks],
+                          const auto* input,
+                          const auto& matrix,
+                          std::uint64_t r,
+                          std::uint64_t outer_dim,
+                          std::index_sequence<Bits...> bits) {
+    constexpr auto lanes = Simd::complex_lanes;
+    constexpr std::size_t K = 1ULL << sizeof...(Bits);
+    for (std::uint64_t c = 0; c < outer_dim; ++c) {
+        dense_for<K>([&]<std::size_t Xor>() {
+            dense_for<Rows>([&]<std::size_t Row>() {
+                const auto coef =
+                    dense_coef<typename Simd::Coef, Xor>(matrix, (r + Row) * K, c * K, bits);
+                dense_for<Blocks>([&]<std::size_t b>() {
+                    auto value = Simd::load_aligned(input + (c * Blocks + b) * lanes);
+                    if constexpr (Xor != 0) {
+                        constexpr auto mask = dense_lane_xor<Xor, Bits...>();
+                        value = value.template permute_complex_lanes_xor<mask>();
+                    }
+                    sums[Row][b].fma(coef, value);
+                });
+            });
+        });
+    }
 }
 
 template <std::size_t RowBlock, UpdatableStateVector State, std::size_t... Bits>
@@ -61,8 +85,6 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
     using Policy = Kokkos::TeamPolicy<ExecSpace>;
     constexpr auto lanes = Simd::complex_lanes;
     constexpr std::uint64_t lane_targets = (0ULL | ... | (1ULL << Bits));
-    constexpr auto count = sizeof...(Bits);
-    constexpr auto inner_dim = 1ULL << count;
     const auto outer_targets = target_mask ^ lane_targets;
     const auto skip_mask = outer_targets | control_mask;
     const auto outer_dim = 1ULL << std::popcount(outer_targets);
@@ -74,68 +96,62 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
         }
     }
     const auto blocks = (state.flat_dim() >> std::popcount(skip_mask)) / lanes;
+    if (blocks == 0) return;
     const auto outer_mask = ~outer_targets & (state.dim() - 1);
-    const int team_size = blocks == 1 ? ExecSpace().concurrency() : 1;
+    const auto teams = (blocks + 1) / 2;
+    const int team_size = teams == 1 ? ExecSpace().concurrency() : 1;
     // Kokkos scratch views only guarantee eight-byte alignment by default.
     constexpr auto alignment = sizeof(Complex<State::prec>) * lanes;
-    const auto scratch_bytes = alignment * outer_dim;
+    const auto scratch_bytes = alignment * outer_dim * (blocks == 1 ? 1 : 2);
     const int scratch_level =
         scratch_bytes + alignment <= static_cast<std::size_t>(Policy::scratch_size_max(0)) ? 0 : 1;
     const auto policy =
-        Policy(blocks, team_size)
+        Policy(teams, team_size)
             .set_scratch_size(scratch_level, Kokkos::PerTeam(scratch_bytes + alignment));
     Kokkos::parallel_for(
         "multi_dense_matrix_gate_simd",
         policy,
         KOKKOS_LAMBDA(const typename Policy::member_type& team) {
-            const auto basis =
-                insert_zero_at_mask_positions(team.league_rank() * lanes, skip_mask) |
-                control_value_mask;
             auto* input = static_cast<Complex<State::prec>*>(
                 team.team_scratch(scratch_level).get_shmem_aligned(scratch_bytes, alignment));
-            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, outer_dim), [&](std::uint64_t c) {
-                const auto index = basis | insert_zero_at_mask_positions(c, outer_mask);
-                Simd::load_aligned(&state.at_unsafe(index)).store_aligned(input + c * lanes);
-            });
-            team.team_barrier();
-            Kokkos::parallel_for(
-                Kokkos::TeamThreadRange(team, outer_dim / RowBlock), [&](std::uint64_t row_block) {
-                    auto sum0 =
-                        dense_simd_zeros(Simd::zero(), std::make_index_sequence<RowBlock>{});
-                    auto sum1 = sum0;
-                    const auto r = row_block * RowBlock;
-                    std::uint64_t c = 0;
-                    for (; c + 1 < outer_dim; c += 2) {
-                        const auto v0 = Simd::load_aligned(input + c * lanes);
-                        const auto v1 = Simd::load_aligned(input + (c + 1) * lanes);
-                        for (std::size_t row = 0; row < RowBlock; ++row) {
-                            sum0[row] = dense_simd_accumulate<0, State>(
-                                matrix, (r + row) * inner_dim, c * inner_dim, v0, sum0[row], bits);
-                            sum1[row] = dense_simd_accumulate<0, State>(matrix,
-                                                                        (r + row) * inner_dim,
-                                                                        (c + 1) * inner_dim,
-                                                                        v1,
-                                                                        sum1[row],
-                                                                        bits);
-                        }
-                    }
-                    if (c < outer_dim) {
-                        const auto value = Simd::load_aligned(input + c * lanes);
-                        for (std::size_t row = 0; row < RowBlock; ++row) {
-                            sum0[row] = dense_simd_accumulate<0, State>(matrix,
-                                                                        (r + row) * inner_dim,
-                                                                        c * inner_dim,
-                                                                        value,
-                                                                        sum0[row],
-                                                                        bits);
-                        }
-                    }
-                    for (std::size_t row = 0; row < RowBlock; ++row) {
-                        const auto index =
-                            basis | insert_zero_at_mask_positions(r + row, outer_mask);
-                        (sum0[row] + sum1[row]).store_aligned(&state.at_unsafe(index));
-                    }
+            const auto first = 2ULL * team.league_rank();
+            auto run = [&]<std::size_t B>() {
+                // Blocks are adjacent in scratch even when target or control
+                // bits split them in the state vector.
+                std::uint64_t basis[B];
+                dense_for<B>([&]<std::size_t b>() {
+                    basis[b] = insert_zero_at_mask_positions((first + b) * lanes, skip_mask) |
+                               control_value_mask;
                 });
+                Kokkos::parallel_for(
+                    Kokkos::TeamThreadRange(team, outer_dim), [&](std::uint64_t c) {
+                        const auto offset = insert_zero_at_mask_positions(c, outer_mask);
+                        dense_for<B>([&]<std::size_t b>() {
+                            Simd::load_aligned(&state.at_unsafe(basis[b] | offset))
+                                .store_aligned(input + (c * B + b) * lanes);
+                        });
+                    });
+                team.team_barrier();
+                const auto rows = Kokkos::TeamThreadRange(team, outer_dim / RowBlock);
+                Kokkos::parallel_for(rows, [&](std::uint64_t row_block) {
+                    typename Simd::DotAcc sums[RowBlock][B];
+                    const auto r = row_block * RowBlock;
+                    dense_dot<Simd>(sums, input, matrix, r, outer_dim, bits);
+                    dense_for<RowBlock>([&]<std::size_t Row>() {
+                        const auto offset = insert_zero_at_mask_positions(r + Row, outer_mask);
+                        dense_for<B>([&]<std::size_t b>() {
+                            sums[Row][b].finish().store_aligned(
+                                &state.at_unsafe(basis[b] | offset));
+                        });
+                    });
+                });
+            };
+            // A single block or the last block of an odd batch needs no padding.
+            if (first + 1 < blocks) {
+                run.template operator()<2>();
+            } else {
+                run.template operator()<1>();
+            }
             team.team_barrier();
         });
 }
@@ -221,8 +237,7 @@ void multi_dense_matrix_gate(std::uint64_t target_mask,
             dispatch_inlane_targets<std::countr_zero(lanes), lanes>(
                 target_mask & (lanes - 1),
                 [&]<std::size_t... Bits>(std::index_sequence<Bits...> bits) {
-                    // Halve the row block for each extra bit of lane selection.
-                    constexpr auto row_block = 4ULL >> std::min<std::size_t>(2, sizeof...(Bits));
+                    constexpr std::size_t row_block = sizeof...(Bits) < 2 ? 2 : 1;
                     multi_dense_matrix_gate_simd<row_block>(
                         target_mask, control_mask, control_value_mask, matrix, state, bits);
                 });

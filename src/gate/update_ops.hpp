@@ -57,6 +57,21 @@ void parallel_for_gate_packets(const char* label,
     constexpr std::uint64_t max_packets = 16;
     const auto min_tiles = host ? 8ULL * ExecSpace().concurrency() : 0;
     if constexpr (host) {
+        const auto run = [&](std::uint64_t count, const auto& tile) {
+            const auto workers = std::min<std::uint64_t>(count, ExecSpace().concurrency());
+            if (workers == 0) return;
+            const auto size = count / workers;
+            const auto extra = count % workers;
+            Kokkos::parallel_for(label, Policy(0, workers), [=](std::uint64_t w) {
+                const auto begin = w * size + std::min(w, extra);
+                const auto end = begin + size + (w < extra);
+                // SIMD stores may alias the shared Kokkos functor. A worker-local copy
+                // lets GCC hoist the coefficients and masks out of the packet loop.
+                const Op local = op;
+                const auto local_tile = tile;
+                for (auto g = begin; g < end; ++g) local_tile(g, local, first);
+            });
+        };
         // A low control can leave only one or two consecutive scalar packets.
         // Keep the low bits fixed and tile the free bits above them instead.
         const auto low_skips = lanes == 1 ? skip_mask & (max_packets - 1) : 0;
@@ -67,22 +82,18 @@ void parallel_for_gate_packets(const char* label,
         if (packets > 1 && total / packets >= min_tiles) {
             // Only the free bits below the stride occur in the compressed index.
             const auto low_mask = ((stride / lanes) >> std::popcount(low_skips)) - 1;
-            Kokkos::parallel_for(label, Policy(0, total / packets), [=](std::uint64_t g) {
+            run(total / packets, [=](std::uint64_t g, const Op& local, const auto& start) {
                 const auto low = g & low_mask;
-                auto* p = first((g - low) * packets + low);
-                for (std::uint64_t i = 0; i < packets; ++i) op(p + i * stride);
+                auto* p = start((g - low) * packets + low);
+                for (std::uint64_t i = 0; i < packets; ++i) local(p + i * stride);
             });
             return;
         }
+        run(total, [=](std::uint64_t i, const Op& local, const auto& start) { local(start(i)); });
+    } else {
+        Kokkos::parallel_for(
+            label, Policy(0, total), KOKKOS_LAMBDA(std::uint64_t i) { op(first(i)); });
     }
-    // Group independent indices when no long run is available. This amortizes
-    // the host functor call and keeps adjacent packets on adjacent device threads.
-    const auto block = host && total / max_packets >= min_tiles ? max_packets : 1;
-    Kokkos::parallel_for(
-        label, Policy(0, (total + block - 1) / block), KOKKOS_LAMBDA(std::uint64_t g) {
-            const auto end = Kokkos::min(total, (g + 1) * block);
-            for (auto i = g * block; i < end; ++i) op(first(i));
-        });
 }
 
 template <CoefKind Kind = CoefKind::General, UpdatableStateVector State>
