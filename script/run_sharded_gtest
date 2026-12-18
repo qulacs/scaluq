@@ -4,15 +4,67 @@ set -euo pipefail
 set -m
 
 # Usage: script/run_sharded_gtest [test-binary]
-# Linux-only (relies on nproc and GNU timeout).
-# NPROC defaults to the available CPU count. SHARD_TIMEOUT defaults to 1500s.
+# Supports Linux and macOS, including the bash 3.2 shipped with macOS.
+# NPROC defaults to the available CPU count (physical CPUs on macOS).
+# SHARD_TIMEOUT is in whole seconds ("1500" or "1500s") and defaults to 1500s.
 # The emulator uses CMake list syntax.
 test_binary=${1:-./build/tests/scaluq_test}
-# GNU nproc honors OMP_NUM_THREADS, which here means threads per shard.
-shard_count=${NPROC:-$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)}
+shard_count=${NPROC:-}
+if [[ -z "$shard_count" ]]; then
+    if [[ "$(uname)" == Darwin ]]; then
+        shard_count=$(sysctl -n hw.physicalcpu)
+    else
+        # GNU nproc honors OMP_NUM_THREADS, which here means threads per shard.
+        shard_count=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+    fi
+fi
 shard_timeout=${SHARD_TIMEOUT:-1500s}
 if [[ ! "$shard_count" =~ ^[1-9][0-9]*$ ]]; then
     echo "NPROC must be a positive integer: $shard_count" >&2
+    exit 2
+fi
+if [[ ! "$shard_timeout" =~ ^[0-9]+s?$ ]]; then
+    echo "SHARD_TIMEOUT must be whole seconds such as 1500 or 1500s: $shard_timeout" >&2
+    exit 2
+fi
+shard_timeout=${shard_timeout%s}
+
+# Send SIGTERM to the shard's process group, then SIGKILL 30 seconds later if the child stays alive.
+if command -v timeout >/dev/null; then
+    timeout_command=(timeout --kill-after=30s "$shard_timeout")
+elif command -v gtimeout >/dev/null; then
+    timeout_command=(gtimeout --kill-after=30s "$shard_timeout")
+elif command -v perl >/dev/null; then
+    # macOS has no timeout command by default. Exit statuses follow GNU timeout.
+    # shellcheck disable=SC2016
+    timeout_command=(perl -e '
+        use strict;
+        use warnings;
+        my $limit = shift;
+        my $status = 0;
+        setpgrp;
+        defined(my $pid = fork) or die "fork: $!\n";
+        if ($pid == 0) {
+            exec { $ARGV[0] } @ARGV;
+            warn "$ARGV[0]: $!\n";
+            exit 127;
+        }
+        sub stop {
+            $status = shift;
+            $SIG{TERM} = "IGNORE";
+            $SIG{ALRM} = sub { kill "KILL", 0 };
+            kill "TERM", 0;
+            alarm 30;
+        }
+        $SIG{TERM} = sub { stop(143) };
+        $SIG{ALRM} = sub { stop(124) };
+        alarm $limit;
+        waitpid $pid, 0;
+        $status ||= ($? & 127) ? 128 + ($? & 127) : $? >> 8;
+        exit $status;
+    ' "$shard_timeout")
+else
+    echo "A timeout, gtimeout, or perl command is required" >&2
     exit 2
 fi
 
@@ -52,7 +104,7 @@ printf 'Running %s GTest shards with OMP_NUM_THREADS=%s\n' "$shard_count" "$OMP_
 pids=()
 for ((index = 0; index < shard_count; ++index)); do
     GTEST_SHARD_INDEX=$index GTEST_SHARD_STATUS_FILE="$log_dir/$index.status" \
-        timeout --kill-after=30s "$shard_timeout" "${emulator[@]}" "$test_binary" >"$log_dir/$index.log" 2>&1 &
+        "${timeout_command[@]}" ${emulator[@]+"${emulator[@]}"} "$test_binary" >"$log_dir/$index.log" 2>&1 &
     pids+=("$!")
 done
 
@@ -77,9 +129,13 @@ if ((result == 0)); then
     total=0
     printf '\n%5s %6s %9s\n' Shard Tests Time
     for index in "${!pids[@]}"; do
-        read -r tests ms < <(sed -nE \
+        if ! read -r tests ms < <(sed -nE \
             's/^\[==========\] ([0-9]+) tests? from .* ran\. \(([0-9]+) ms total\)$/\1 \2/p' \
-            "$log_dir/$index.log") || { tests=0; ms=0; }
+            "$log_dir/$index.log"); then
+            printf '\nShard %s did not emit a GoogleTest summary\n' "$index" >&2
+            cat -- "$log_dir/$index.log" >&2
+            exit 1
+        fi
         printf '%5d %6d %7d.%d s\n' "$index" "$tests" "$((ms / 1000))" "$((ms % 1000 / 100))"
         total=$((total + tests))
     done
