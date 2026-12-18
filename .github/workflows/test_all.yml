@@ -136,6 +136,16 @@ jobs:
           brew install libomp
           echo "OpenMP_ROOT=$(brew --prefix libomp)" >> "$GITHUB_ENV"
 
+      - name: Cache CPU precompiled headers
+        if: ${{ matrix.device == 'cpu' }}
+        run: |
+          # Track header changes even when only macro definitions change.
+          {
+            echo "CCACHE_SLOPPINESS=pch_defines,time_macros"
+            echo "CCACHE_DEPEND=1"
+            echo "CXXFLAGS=${{ matrix.compiler == 'clang' && '-Xclang -fno-pch-timestamp' || '' }}"
+          } >> "$GITHUB_ENV"
+
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2.21
         with:
