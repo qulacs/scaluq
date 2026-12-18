@@ -91,9 +91,9 @@ void one_target_dense_matrix_gate_simd_high(std::uint64_t target_mask,
     const C10 m10 = C10::splat(matrix[1][0]);
     const C11 m11 = C11::splat(matrix[1][1]);
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
-    Kokkos::parallel_for(
+    parallel_for_gate_simd<State>(
         "one_target_dense_matrix_gate_simd_high",
-        Kokkos::RangePolicy<SpaceType<State::space>>(0, flat_span / complex_lanes),
+        flat_span / complex_lanes,
         OneTargetDenseMatrixSimdHighFunctor<SimdType, State, C00, C01, C10, C11>{
             target_mask, skip_mask, control_value_mask, state, m00, m01, m10, m11});
 }
@@ -117,10 +117,11 @@ void one_target_dense_matrix_gate_simd_low(std::uint64_t control_mask,
     const auto m00 = C00::template select_complex_lane_bit<TargetBit>(matrix[0][0], matrix[1][1]);
     const auto m01 = C01::template select_complex_lane_bit<TargetBit>(matrix[0][1], matrix[1][0]);
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(control_mask);
-    Kokkos::parallel_for("one_target_dense_matrix_gate_simd_low",
-                         Kokkos::RangePolicy<SpaceType<State::space>>(0, flat_span / complex_lanes),
-                         OneTargetDenseMatrixSimdLowFunctor<TargetBit, SimdType, State, C00, C01>{
-                             control_mask, control_value_mask, state, m00, m01});
+    parallel_for_gate_simd<State>(
+        "one_target_dense_matrix_gate_simd_low",
+        flat_span / complex_lanes,
+        OneTargetDenseMatrixSimdLowFunctor<TargetBit, SimdType, State, C00, C01>{
+            control_mask, control_value_mask, state, m00, m01});
 }
 
 template <CoefKind M00, CoefKind M01, CoefKind M10, CoefKind M11, UpdatableStateVector State>

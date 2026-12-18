@@ -24,6 +24,27 @@ inline constexpr bool supports_gate_simd = [] {
 inline constexpr bool supports_gate_simd = false;
 #endif
 
+template <typename State, typename Op>
+    requires supports_gate_simd<State>
+void parallel_for_gate_simd(const char* label, std::uint64_t count, const Op& op) {
+    if (count == 0) return;
+    using ExecSpace = SpaceType<State::space>;
+    const auto workers = Kokkos::min<std::uint64_t>(count, ExecSpace().concurrency());
+    const auto size = count / workers;
+    const auto extra = count % workers;
+    const auto run = [=](std::uint64_t w) {
+        const auto begin = w * size + Kokkos::min(w, extra);
+        const auto end = begin + size + (w < extra);
+        // Kokkos OpenMP reads the functor through `this`. SIMD stores marked may_alias
+        // make GCC reload masks, coefficients and the state pointer on every iteration.
+        // On x86-64 SysV even a by-value functor with a non-trivial Kokkos::View is passed
+        // indirectly. A non-escaping copy per worker lets GCC hoist these loads.
+        const Op local = op;
+        for (auto i = begin; i < end; ++i) local(i);
+    };
+    Kokkos::parallel_for(label, Kokkos::RangePolicy<ExecSpace>(0, workers), run);
+}
+
 template <typename SimdType, typename State>
     requires supports_gate_simd<State>
 inline bool can_use_gate_simd_for(std::uint64_t skip_mask, const State& state) {
@@ -83,7 +104,7 @@ void three_target_dense_matrix_gate(std::uint64_t target_mask,
                                     std::uint64_t control_mask,
                                     std::uint64_t control_value_mask,
                                     const Matrix8x8<State::prec>& matrix,
-                                  State& state);
+                                    State& state);
 
 template <UpdatableStateVector State>
 void multi_dense_matrix_gate(std::uint64_t target_mask,
