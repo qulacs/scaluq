@@ -1,17 +1,22 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 #include "../classical_register/classical_register.hpp"
 #include "../classical_register/classical_register_batched.hpp"
@@ -24,80 +29,108 @@
 
 namespace scaluq {
 
+// Predicates should be pure and stateless, depending only on the supplied register.
 using ClassicalCondition = std::function<bool(const ClassicalRegister&)>;
 
+// Shared snapshots support concurrent reads. Synchronize access to the same
+// Circuit instance externally whenever a thread modifies it.
 template <Precision Prec>
 class Circuit {
 public:
     using GateWithKey = std::variant<Gate<Prec>, std::pair<ParamGate<Prec>, std::string>>;
-    Circuit() = default;
+    struct Instruction {
+        std::variant<GateWithKey, Circuit> operation;
+        std::optional<ClassicalCondition> condition = std::nullopt;
+        std::optional<Circuit> else_circuit = std::nullopt;
+    };
 
-    [[nodiscard]] inline const std::vector<GateWithKey>& gate_list() const { return _gate_list; }
-    [[nodiscard]] inline std::uint64_t n_gates() const { return _gate_list.size(); }
+    Circuit() = default;
+    // Copy the handle even on move so every Circuit remains usable.
+    Circuit(const Circuit&) noexcept = default;
+    Circuit& operator=(const Circuit&) noexcept = default;
+
+    [[nodiscard]] const std::vector<Instruction>& instructions() const {
+        return _storage->instructions;
+    }
+    [[nodiscard]] std::uint64_t n_instructions() const { return instructions().size(); }
+    [[nodiscard]] const Instruction& get_instruction_at(std::uint64_t idx) const {
+        if (idx >= n_instructions()) {
+            throw std::runtime_error("Circuit::get_instruction_at: index out of bounds.");
+        }
+        return instructions()[idx];
+    }
+
+    // Legacy flat access. Each nested block occupies one index. References are valid
+    // until the next mutation of this circuit.
+    [[nodiscard]] const std::vector<GateWithKey>& gate_list() const;
+    [[nodiscard]] std::uint64_t n_gates() const { return n_instructions(); }
     [[nodiscard]] std::set<std::string> key_set() const;
-    [[nodiscard]] inline const GateWithKey& get_gate_at(std::uint64_t idx) const {
-        if (idx >= _gate_list.size()) {
-            throw std::runtime_error("Circuit::get_gate_at(std::uint64_t): index out of bounds");
-        }
-        return _gate_list[idx];
+    [[nodiscard]] const GateWithKey& get_gate_at(std::uint64_t idx) const {
+        const auto& op = get_instruction_at(idx).operation;
+        if (const auto* gate = std::get_if<GateWithKey>(&op)) return *gate;
+        throw std::runtime_error("Circuit: nested circuit encountered. Use get_instruction_at().");
     }
-    [[nodiscard]] inline std::optional<std::string> get_param_key_at(std::uint64_t idx) const {
-        if (idx >= _gate_list.size()) {
-            throw std::runtime_error(
-                "Circuit::get_parameter_key(std::uint64_t): index out of bounds");
-        }
-        const auto& gate = _gate_list[idx];
-        if (gate.index() == 0) return std::nullopt;
-        return std::get<1>(gate).second;
+    [[nodiscard]] std::optional<std::string> get_param_key_at(std::uint64_t idx) const {
+        const auto* gate = std::get_if<GateWithKey>(&get_instruction_at(idx).operation);
+        if (!gate || gate->index() == 0) return std::nullopt;
+        return std::get<1>(*gate).second;
     }
-    [[nodiscard]] inline std::optional<ClassicalCondition> get_classical_condition_at(
+    [[nodiscard]] std::optional<ClassicalCondition> get_classical_condition_at(
         std::uint64_t idx) const {
-        if (idx >= _gate_list.size()) {
-            throw std::runtime_error(
-                "Circuit::get_classical_condition_at(std::uint64_t): index out of bounds");
-        }
-        return _classical_conditions[idx];
+        return get_instruction_at(idx).condition;
     }
 
     [[nodiscard]] std::uint64_t calculate_depth() const;
 
-    void add_gate(const Gate<Prec>& gate) {
-        _gate_list.push_back(gate);
-        _classical_conditions.push_back(std::nullopt);
-    }
+    void add_gate(const Gate<Prec>& gate) { append({GateWithKey{gate}}); }
     void add_param_gate(const ParamGate<Prec>& param_gate, std::string_view parameter_key) {
-        _gate_list.push_back(std::make_pair(param_gate, std::string(parameter_key)));
-        _classical_conditions.push_back(std::nullopt);
+        append({GateWithKey{std::pair{param_gate, std::string(parameter_key)}}});
     }
     void add_conditional_gate(const Gate<Prec>& gate, ClassicalCondition condition) {
-        add_gate(gate);
-        _classical_conditions.back() = std::move(condition);
+        append({GateWithKey{gate}, std::move(condition)});
     }
     void add_conditional_gate(const Gate<Prec>& gate,
                               std::uint64_t classical_bit_index,
                               bool expected_value) {
-        add_conditional_gate(gate,
-                             [classical_bit_index, expected_value](const ClassicalRegister& reg) {
-                                 return reg[classical_bit_index] == expected_value;
-                             });
+        add_conditional_gate(gate, bit_condition(classical_bit_index, expected_value));
     }
     void add_conditional_param_gate(const ParamGate<Prec>& param_gate,
                                     std::string_view parameter_key,
                                     ClassicalCondition condition) {
-        add_param_gate(param_gate, parameter_key);
-        _classical_conditions.back() = std::move(condition);
+        append(
+            {GateWithKey{std::pair{param_gate, std::string(parameter_key)}}, std::move(condition)});
     }
     void add_conditional_param_gate(const ParamGate<Prec>& param_gate,
                                     std::string_view parameter_key,
                                     std::uint64_t classical_bit_index,
                                     bool expected_value) {
         add_conditional_param_gate(
-            param_gate,
-            parameter_key,
-            [classical_bit_index, expected_value](const ClassicalRegister& reg) {
-                return reg[classical_bit_index] == expected_value;
-            });
+            param_gate, parameter_key, bit_condition(classical_bit_index, expected_value));
     }
+
+    // Append one snapshot. A condition is evaluated once per state on entry to the block.
+    void add_subcircuit(const Circuit& circuit) { append({circuit}); }
+    void add_conditional_circuit(const Circuit& then_circuit, ClassicalCondition condition) {
+        append({then_circuit, std::move(condition)});
+    }
+    void add_conditional_circuit(const Circuit& then_circuit,
+                                 std::uint64_t classical_bit_index,
+                                 bool expected_value) {
+        add_conditional_circuit(then_circuit, bit_condition(classical_bit_index, expected_value));
+    }
+    void add_conditional_circuit(const Circuit& then_circuit,
+                                 const Circuit& else_circuit,
+                                 ClassicalCondition condition) {
+        append({then_circuit, std::move(condition), else_circuit});
+    }
+    void add_conditional_circuit(const Circuit& then_circuit,
+                                 const Circuit& else_circuit,
+                                 std::uint64_t classical_bit_index,
+                                 bool expected_value) {
+        add_conditional_circuit(
+            then_circuit, else_circuit, bit_condition(classical_bit_index, expected_value));
+    }
+
     template <ExecutionSpace Space>
     void add_observable_rotation_gate(const Operator<Prec, Space>& observable,
                                       double angle,
@@ -123,8 +156,6 @@ public:
     }
 
     void add_circuit(const Circuit<Prec>& circuit);
-    // The circuit is consumed by moving its elements individually.
-    // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
     void add_circuit(Circuit<Prec>&& circuit);
 
     template <ExecutionSpace Space>
@@ -155,8 +186,9 @@ public:
                               const std::map<std::string, std::vector<double>>& parameters = {},
                               std::optional<std::uint64_t> seed = std::nullopt) const;
 
-    Circuit copy() const;
+    Circuit copy() const { return *this; }
 
+    // Reverse each branch under the same condition. Measurements have no inverse.
     Circuit get_inverse() const;
 
     template <ExecutionSpace Space>
@@ -164,12 +196,16 @@ public:
 
     friend void to_json(Json& j, const Circuit& circuit) {
         j = Json{{"gate_list", Json::array()}};
-        for (std::uint64_t idx = 0; idx < circuit.gate_list().size(); ++idx) {
-            if (circuit._classical_conditions[idx].has_value()) {
+        for (const auto& instruction : circuit.instructions()) {
+            if (instruction.condition) {
                 throw std::runtime_error(
                     "Circuit::to_json: classically controlled instructions cannot be serialized.");
             }
-            const auto& gate = circuit.gate_list()[idx];
+            if (const auto* child = std::get_if<Circuit>(&instruction.operation)) {
+                j["gate_list"].emplace_back(Json{{"circuit", *child}});
+                continue;
+            }
+            const auto& gate = std::get<GateWithKey>(instruction.operation);
             if (gate.index() == 0)
                 j["gate_list"].emplace_back(Json{{"gate", std::get<0>(gate)}});
             else
@@ -178,18 +214,7 @@ public:
         }
     }
 
-    friend void from_json(const Json& j, Circuit& circuit) {
-        circuit = Circuit();
-        const Json& tmp_list = j.at("gate_list");
-        for (const Json& gate_with_key : tmp_list) {
-            if (gate_with_key.contains("key")) {
-                circuit.add_param_gate(gate_with_key.at("gate").get<ParamGate<Prec>>(),
-                                       gate_with_key.at("key").get<std::string>());
-            } else {
-                circuit.add_gate(gate_with_key.at("gate").get<Gate<Prec>>());
-            }
-        }
-    }
+    friend void from_json(const Json& j, Circuit& circuit) { circuit = parse_circuit(j, 0); }
 
     /**
      * @brief サンプリングされうるすべてのパターンに対して，それぞれが何回選ばれたかを返す
@@ -213,11 +238,85 @@ public:
         const Operator<Prec, Space>& observable, const std::map<std::string, double>& parameters);
 
 private:
-    std::vector<GateWithKey> _gate_list;
-    std::vector<std::optional<ClassicalCondition>> _classical_conditions;
+    static constexpr std::size_t max_nesting_depth = 1024;
 
-    [[nodiscard]] std::uint64_t required_n_qubits() const;
-    [[nodiscard]] bool has_classical_instructions() const;
+    static Circuit parse_circuit(const Json& j, std::size_t depth) {
+        if (depth > max_nesting_depth) {
+            throw std::invalid_argument("Circuit: maximum nesting depth exceeded.");
+        }
+        const auto& list = j.at("gate_list");
+        if (!list.is_array()) throw std::invalid_argument("Circuit: expected a gate_list array.");
+        Circuit result;
+        for (const auto& entry : list) {
+            if (entry.contains("circuit") && entry.size() == 1) {
+                result.add_subcircuit(parse_circuit(entry.at("circuit"), depth + 1));
+            } else if (entry.contains("gate") && entry.size() == 1) {
+                result.add_gate(entry.at("gate").get<Gate<Prec>>());
+            } else if (entry.contains("gate") && entry.contains("key") && entry.size() == 2) {
+                result.add_param_gate(entry.at("gate").get<ParamGate<Prec>>(),
+                                      entry.at("key").get<std::string>());
+            } else {
+                throw std::invalid_argument(
+                    "Circuit: expected a circuit or a gate with optional key.");
+            }
+        }
+        return result;
+    }
+
+    struct Storage {
+        std::vector<Instruction> instructions;
+        // Cache structural properties on the snapshot so shared branches contribute in O(1).
+        std::size_t depth = 0;
+        std::uint64_t operand_mask = 0;
+        bool has_classical = false;
+
+        void include(const Storage& source, std::size_t nesting = 0) {
+            depth = std::max(depth, source.depth + nesting);
+            operand_mask |= source.operand_mask;
+            has_classical |= source.has_classical;
+        }
+
+        // Materialize the legacy vector reference only on demand. Concurrent readers
+        // may share a snapshot. Writers discard the projection on mutation.
+        mutable std::mutex cache_mutex;
+        mutable std::optional<std::vector<GateWithKey>> flat_gates;
+        Storage() = default;
+        Storage(const Storage& other) : instructions(other.instructions) { include(other); }
+    };
+    std::shared_ptr<Storage> _storage = std::make_shared<Storage>();
+
+    void detach() {
+        if (_storage.use_count() > 1) {
+            _storage = std::make_shared<Storage>(*_storage);
+        } else {
+            // Acquire writes preceding the last release of a shared snapshot.
+            std::atomic_thread_fence(std::memory_order_acquire);
+            _storage->flat_gates.reset();
+        }
+    }
+    // Pass by value to capture the old storage before detaching, even for self-nesting.
+    void append(Instruction instruction);
+
+    using TransformCache = std::unordered_map<const Storage*, Circuit>;
+    Circuit inverse(TransformCache& cache) const;
+    template <ExecutionSpace Space>
+    Circuit optimized(std::uint64_t max_block_size, TransformCache& cache) const;
+    template <class Visitor>
+    void for_each_unique_gate(const Visitor& visit) const;
+    template <class Parameters>
+    void check_parameters(const Parameters& parameters, std::uint64_t batch_size = 0) const;
+
+    static ClassicalCondition bit_condition(std::uint64_t index, bool expected) {
+        return [index, expected](const ClassicalRegister& reg) { return reg[index] == expected; };
+    }
+
+    [[nodiscard]] std::uint64_t required_operand_qubit_mask() const {
+        return _storage->operand_mask;
+    }
+    [[nodiscard]] std::uint64_t required_n_qubits() const {
+        return std::bit_width(required_operand_qubit_mask());
+    }
+    [[nodiscard]] bool has_classical_instructions() const { return _storage->has_classical; }
     void check_state_vector_n_qubits(std::uint64_t n_qubits) const;
 };
 
@@ -373,6 +472,9 @@ void register_circuit_update_quantum_state(nb::class_<Circuit<Prec>>& c) {
             .desc(
                 "Parameters can be passed as a dict or keyword arguments. For batched states, "
                 "parameter values must be sequences with length equal to batch size.")
+            .desc(
+                "Supply parameters for both branches. Conditions are checked once per state on "
+                "entry to each block, using the current classical register.")
             .arg("state",
                  "StateVector | StateVectorBatched | DensityMatrix",
                  "State to be updated. A DensityMatrix is updated as ρ → UρU†; probabilistic "
@@ -403,8 +505,9 @@ void register_circuit_update_quantum_state(nb::class_<Circuit<Prec>>& c) {
         },
         "state"_a,
         nb::kw_only(),
-        "params"_a = std::monostate{},
-        "classical_register"_a = nb::none(),
+        // Accept the None defaults when only classical_register or seed is supplied.
+        "params"_a.none() = std::monostate{},
+        "classical_register"_a.none() = nb::none(),
         "seed"_a = std::nullopt,
         "kwargs"_a,
         nb::sig(update_signature),
@@ -627,21 +730,55 @@ void bind_circuit_circuit_hpp(nb::module_& m) {
             .c_str());
 
     c.def(nb::init<>(), "Initialize empty circuit.")
-        .def("gate_list",
-             &Circuit<Prec>::gate_list,
+        .def("n_instructions",
+             &Circuit<Prec>::n_instructions,
              DocString()
-                 .desc("Get property of `gate_list`.")
-                 .ret("list", "List of gates.")
+                 .desc("Count top-level instructions, counting each block once.")
+                 .ret("int", "Number of instructions.")
                  .ex(DocString::Code{">>> circuit = Circuit()",
-                                     ">>> circuit.add_gate(gate.X(0))",
-                                     ">>> len(circuit.gate_list())",
+                                     ">>> circuit.add_subcircuit(Circuit())",
+                                     ">>> circuit.n_instructions()",
                                      "1"})
                  .build_as_google_style()
                  .c_str())
+        .def(
+            "get_instruction_at",
+            [](const Circuit<Prec>& circuit, std::uint64_t index) {
+                const auto& instruction = circuit.get_instruction_at(index);
+                return std::make_tuple(
+                    instruction.operation, instruction.condition, instruction.else_circuit);
+            },
+            "index"_a,
+            DocString()
+                .desc("Inspect one top-level instruction.")
+                .arg("index", "int", "Zero-based instruction index.")
+                .ret("tuple",
+                     "A gate, (parametric gate, key) pair or circuit, followed by the optional "
+                     "condition and optional else circuit.")
+                .ex(DocString::Code{
+                    ">>> circuit = Circuit()",
+                    ">>> circuit.add_subcircuit(Circuit())",
+                    ">>> block, condition, otherwise = circuit.get_instruction_at(0)",
+                    ">>> block.n_instructions(), condition, otherwise",
+                    "(0, None, None)"})
+                .build_as_google_style()
+                .c_str())
+        .def(
+            "gate_list",
+            &Circuit<Prec>::gate_list,
+            DocString()
+                .desc("List gates in a flat circuit. For nested circuits use get_instruction_at().")
+                .ret("list", "List of gates.")
+                .ex(DocString::Code{">>> circuit = Circuit()",
+                                    ">>> circuit.add_gate(gate.X(0))",
+                                    ">>> len(circuit.gate_list())",
+                                    "1"})
+                .build_as_google_style()
+                .c_str())
         .def("n_gates",
              &Circuit<Prec>::n_gates,
              DocString()
-                 .desc("Get property of `n_gates`.")
+                 .desc("Count top-level instructions, including one per nested block.")
                  .ret("int", "Property of `n_gates`.")
                  .ex(DocString::Code{">>> circuit = Circuit()",
                                      ">>> circuit.add_gate(gate.X(0))",
@@ -666,7 +803,7 @@ void bind_circuit_circuit_hpp(nb::module_& m) {
              &Circuit<Prec>::get_gate_at,
              "index"_a,
              DocString()
-                 .desc("Get reference of i-th gate.")
+                 .desc("Get the gate at a top-level index. Raises for a nested block.")
                  .arg("index", "int", "Index of gate")
                  .ret("Gate", "Gate at i-th index")
                  .ex(DocString::Code{">>> circuit = Circuit()",
@@ -707,7 +844,7 @@ void bind_circuit_circuit_hpp(nb::module_& m) {
         .def("calculate_depth",
              &Circuit<Prec>::calculate_depth,
              DocString()
-                 .desc("Get depth of circuit.")
+                 .desc("Compute gate depth using the deeper branch on each qubit.")
                  .ret("int", "Depth of circuit")
                  .ex(DocString::Code{">>> circuit = Circuit()",
                                      ">>> circuit.add_gate(gate.X(0))",
@@ -767,11 +904,99 @@ void bind_circuit_circuit_hpp(nb::module_& m) {
              "classical_bit_index"_a,
              "expected_value"_a,
              "Add parametric gate with a condition on a classical bit.")
+        .def(
+            "add_subcircuit",
+            &Circuit<Prec>::add_subcircuit,
+            "circuit"_a,
+            DocString()
+                .desc("Append one snapshot. Later edits to the child leave the snapshot unchanged.")
+                .arg("circuit", "Circuit", "Circuit to append.")
+                .ex(DocString::Code{">>> child = Circuit()",
+                                    ">>> child.add_gate(gate.X(0))",
+                                    ">>> circuit = Circuit()",
+                                    ">>> circuit.add_subcircuit(child)"})
+                .build_as_google_style()
+                .c_str())
+        .def("add_conditional_circuit",
+             nb::overload_cast<const Circuit<Prec>&, ClassicalCondition>(
+                 &Circuit<Prec>::add_conditional_circuit),
+             "then_circuit"_a,
+             "condition"_a,
+             DocString()
+                 .desc("Evaluate the condition once per state on block entry.")
+                 .arg("then_circuit", "Circuit", "Snapshot to run when the condition holds.")
+                 .arg("condition",
+                      "Callable[[ClassicalRegister], bool]",
+                      "Pure predicate on the classical register.")
+                 .ex(DocString::Code{
+                     ">>> child = Circuit()",
+                     ">>> child.add_gate(gate.X(0))",
+                     ">>> circuit = Circuit()",
+                     ">>> circuit.add_conditional_circuit(child, lambda reg: reg[0])"})
+                 .build_as_google_style()
+                 .c_str())
+        .def("add_conditional_circuit",
+             nb::overload_cast<const Circuit<Prec>&, std::uint64_t, bool>(
+                 &Circuit<Prec>::add_conditional_circuit),
+             "then_circuit"_a,
+             "classical_bit_index"_a,
+             "expected_value"_a,
+             DocString()
+                 .desc("Evaluate the condition once per state on block entry.")
+                 .arg("then_circuit", "Circuit", "Snapshot to run when the condition holds.")
+                 .arg("classical_bit_index", "int", "Classical bit to read.")
+                 .arg("expected_value", "bool", "Bit value that selects the then branch.")
+                 .ex(DocString::Code{">>> child = Circuit()",
+                                     ">>> child.add_gate(gate.X(0))",
+                                     ">>> circuit = Circuit()",
+                                     ">>> circuit.add_conditional_circuit(child, 0, True)"})
+                 .build_as_google_style()
+                 .c_str())
+        .def("add_conditional_circuit",
+             nb::overload_cast<const Circuit<Prec>&, const Circuit<Prec>&, ClassicalCondition>(
+                 &Circuit<Prec>::add_conditional_circuit),
+             "then_circuit"_a,
+             "else_circuit"_a,
+             "condition"_a,
+             DocString()
+                 .desc("Evaluate the condition once per state on block entry.")
+                 .arg("then_circuit", "Circuit", "Snapshot to run when the condition holds.")
+                 .arg("else_circuit", "Circuit", "Snapshot to run otherwise.")
+                 .arg("condition",
+                      "Callable[[ClassicalRegister], bool]",
+                      "Pure predicate on the classical register.")
+                 .ex(DocString::Code{
+                     ">>> child = Circuit()",
+                     ">>> child.add_gate(gate.X(0))",
+                     ">>> circuit = Circuit()",
+                     ">>> circuit.add_conditional_circuit(child, Circuit(), lambda reg: reg[0])"})
+                 .build_as_google_style()
+                 .c_str())
+        .def("add_conditional_circuit",
+             nb::overload_cast<const Circuit<Prec>&, const Circuit<Prec>&, std::uint64_t, bool>(
+                 &Circuit<Prec>::add_conditional_circuit),
+             "then_circuit"_a,
+             "else_circuit"_a,
+             "classical_bit_index"_a,
+             "expected_value"_a,
+             DocString()
+                 .desc("Evaluate the condition once per state on block entry.")
+                 .arg("then_circuit", "Circuit", "Snapshot to run when the condition holds.")
+                 .arg("else_circuit", "Circuit", "Snapshot to run otherwise.")
+                 .arg("classical_bit_index", "int", "Classical bit to read.")
+                 .arg("expected_value", "bool", "Bit value that selects the then branch.")
+                 .ex(DocString::Code{
+                     ">>> child = Circuit()",
+                     ">>> child.add_gate(gate.X(0))",
+                     ">>> circuit = Circuit()",
+                     ">>> circuit.add_conditional_circuit(child, Circuit(), 0, True)"})
+                 .build_as_google_style()
+                 .c_str())
         .def("add_circuit",
              nb::overload_cast<const Circuit<Prec>&>(&Circuit<Prec>::add_circuit),
              "other"_a,
              DocString()
-                 .desc("Add all gates in specified circuit. Given gates are copied.")
+                 .desc("Append the top-level instructions of the given circuit.")
                  .arg("other", "Circuit", "Circuit to add")
                  .ex(DocString::Code{">>> circuit = Circuit()",
                                      ">>> circuit.add_gate(gate.X(0))",
@@ -784,7 +1009,7 @@ void bind_circuit_circuit_hpp(nb::module_& m) {
                  .c_str())
         .def("copy",
              &Circuit<Prec>::copy,
-             "Copy circuit. Returns a new circuit instance with all gates copied by reference.")
+             "Return an independent circuit snapshot in constant time.")
         .def(
             "optimize",
             [](Circuit<Prec>& circuit, std::uint64_t max_block_size, const std::string& space) {
@@ -806,7 +1031,8 @@ void bind_circuit_circuit_hpp(nb::module_& m) {
             "'default', 'host', or 'host_serial'.")
         .def("get_inverse",
              &Circuit<Prec>::get_inverse,
-             "Get inverse of circuit. All the gates are newly created.")
+             "Reverse the circuit and invert each branch under its original condition. "
+             "Measurements have no inverse.")
         .def(
             "to_json",
             [](const Circuit<Prec>& circuit) { return Json(circuit).dump(); },
