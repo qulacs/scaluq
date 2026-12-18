@@ -123,7 +123,11 @@ if(SCALUQ_USE_OMP)
     set(Kokkos_ENABLE_OPENMP ON CACHE BOOL "Enable Kokkos OpenMP backend")
 endif(SCALUQ_USE_OMP)
 if(SCALUQ_USE_CUDA)
-    set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON CACHE BOOL "Disable PCH because nvcc does not consume GCC precompiled headers")
+    # nvcc does not consume GCC precompiled headers; scope to this directory so parent projects
+    # and subsequent non-CUDA reconfigures are unaffected.
+    if(NOT DEFINED CMAKE_DISABLE_PRECOMPILE_HEADERS)
+        set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+    endif()
     set(Kokkos_ENABLE_CUDA ON CACHE BOOL "Enable Kokkos CUDA backend")
     if(DEFINED SCALUQ_CUDA_ARCH)
         set(Kokkos_ARCH_${SCALUQ_CUDA_ARCH} ON)
