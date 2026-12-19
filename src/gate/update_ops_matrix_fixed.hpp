@@ -29,16 +29,12 @@ struct FixedMatrixKernel {
                     .template permute_complex_lanes_xor<lane_xor_mask(Cols, LaneMask)>()...};
     }
 
-    template <typename State, typename Prepared, std::size_t... I>
-    KOKKOS_FORCEINLINE_FUNCTION static void apply(const State& state,
-                                                  std::uint64_t base,
+    template <typename Value, typename Prepared, std::size_t... I>
+    KOKKOS_FORCEINLINE_FUNCTION static void apply(Value* first,
                                                   const Offsets& offsets,
                                                   const Prepared& prepared,
                                                   std::index_sequence<I...>) {
-        // Resolve the batch stride once. Folding controls into the base saves an address add.
-        auto* first = &state.at_unsafe(base | offsets[0]);
-        const Kokkos::Array<Complex<State::prec>*, packets> ptrs{
-            (I == 0 ? first : first + offsets[I])...};
+        const Kokkos::Array<Value*, packets> ptrs{(first + offsets[I])...};
         // Load all inputs before the first in-place store. Each packet supplies
         // step columns, paired with the lane-selected coefficients of one row.
         const Kokkos::Array<Packet, packets> input{Packet::load_aligned(ptrs[I])...};
@@ -56,18 +52,20 @@ struct FixedMatrixKernel {
                     State& state) {
         const auto outer_targets = target_mask ^ LaneMask;
         const auto skip_mask = outer_targets | control_mask;
-        Offsets offsets{control_value_mask};
+        Offsets offsets{};
         for (std::size_t i = 1; i < packets; ++i) offsets[i] = lane_xor_mask(i, outer_targets);
         const auto prepared = Rows::template prepare<Packet, LaneMask>(matrix);
-        const auto blocks = (state.flat_dim() >> std::popcount(skip_mask)) / lanes;
         constexpr auto label = n == 1   ? "dense_matrix_gate_1x1"
                                : n == 2 ? "dense_matrix_gate_2x2"
                                : n == 4 ? "dense_matrix_gate_4x4"
                                         : "dense_matrix_gate_8x8";
-        parallel_for<State::space, packets * lanes * sizeof(Complex<State::prec>)>(
-            label, blocks, KOKKOS_LAMBDA(std::uint64_t g) {
-                const auto base = insert_zero_at_mask_positions(g * lanes, skip_mask);
-                apply(state, base, offsets, prepared, std::make_index_sequence<packets>{});
+        parallel_for_gate_packets<Packet, packets, (n <= 2)>(
+            label,
+            state,
+            skip_mask,
+            control_value_mask,
+            KOKKOS_LAMBDA(Complex<State::prec> * first) {
+                apply(first, offsets, prepared, std::make_index_sequence<packets>{});
             });
     }
 };

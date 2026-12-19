@@ -7,6 +7,7 @@
 #include <scaluq/state/state_vector_batched.hpp>
 #include <scaluq/types.hpp>
 
+#include "../util/packet_runs.hpp"
 #include "../util/parallel.hpp"
 #include "../util/simd_complex.hpp"
 
@@ -14,20 +15,57 @@ namespace scaluq {
 namespace internal {
 
 template <typename State>
-#ifdef SCALUQ_HAS_HOST_SIMD
-inline constexpr bool supports_gate_simd =
-    (State::space == ExecutionSpace::Host || State::space == ExecutionSpace::HostSerial) &&
-    SimdTraits<State::prec>::supported;
-#else
-inline constexpr bool supports_gate_simd = false;
-#endif
-
-template <typename State>
     requires supports_gate_simd<State>
 inline bool can_use_gate_simd(std::uint64_t skip_mask, const State& state) {
     constexpr std::size_t complex_lanes = SimdComplex<State::prec>::complex_lanes;
     const std::uint64_t span = state.dim() >> std::popcount(skip_mask);
     return span >= complex_lanes && (skip_mask & (complex_lanes - 1)) == 0;
+}
+
+// Keep one inline site for large matrix operations on both serial and parallel ranges.
+template <std::uint64_t Lanes, bool Unroll, class T, class Op>
+[[gnu::noinline]] void run_gate_range(std::uint64_t begin,
+                                      std::uint64_t end,
+                                      T* first,
+                                      std::uint64_t physical_skip,
+                                      PacketGrouping<Unroll> grouping,
+                                      const Op& op) {
+    const Op local = op;
+    for_each_packet<Lanes, Unroll>(begin, end, first, physical_skip, grouping, local);
+}
+
+template <typename Packet,
+          std::uint64_t PacketsPerItem = 1,
+          bool Unroll = true,
+          UpdatableStateVector State,
+          typename Op>
+void parallel_for_gate_packets(const char* label,
+                               const State& state,
+                               std::uint64_t skip_mask,
+                               std::uint64_t control_value_mask,
+                               Op op) {
+    constexpr auto lanes = Packet::complex_lanes;
+    static_assert(std::has_single_bit(lanes));
+    const auto total = state.flat_dim() >> (std::popcount(skip_mask) + std::countr_zero(lanes));
+    if constexpr (is_host_space<State::space>) {
+        if (!total) return;
+        auto* first = state._raw.data() + control_value_mask;
+        // Power-of-two row padding inserts zero bits between basis and batch indices.
+        const auto physical_skip = skip_mask | (row_stride(state) - state.dim());
+        const auto bytes = total * PacketsPerItem * lanes * sizeof(Complex<State::prec>);
+        const PacketGrouping<Unroll> grouping(total);
+        parallel_for_host_chunks<State::space>(
+            label, grouping.count, bytes, [=](auto begin, auto end) {
+                run_gate_range<lanes, Unroll>(begin, end, first, physical_skip, grouping, op);
+            });
+    } else {
+        using Policy = Kokkos::RangePolicy<SpaceType<State::space>>;
+        Kokkos::parallel_for(
+            label, Policy(0, total), KOKKOS_LAMBDA(std::uint64_t g) {
+                const auto basis = selected_basis(g * lanes, skip_mask, control_value_mask);
+                op(&state.at_unsafe(basis));
+            });
+    }
 }
 
 template <Precision P, std::size_t N>

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <scaluq/type/complex.hpp>
+#include <scaluq/types.hpp>
 #include <type_traits>
 #include <utility>
 
@@ -16,6 +17,15 @@ namespace scaluq::internal {
 // Declared in every pass so that uninstantiated SIMD kernels still parse in device code.
 template <Precision P>
 class SimdComplex;
+
+template <typename State>
+#ifdef SCALUQ_HAS_HOST_SIMD
+inline constexpr bool supports_gate_simd =
+    (State::space == ExecutionSpace::Host || State::space == ExecutionSpace::HostSerial) &&
+    SimdTraits<State::prec>::supported;
+#else
+inline constexpr bool supports_gate_simd = false;
+#endif
 
 template <std::size_t MaxBits, std::size_t Lanes, typename Fn>
 void dispatch_inlane_targets(std::uint64_t targets, const Fn& fn) {
