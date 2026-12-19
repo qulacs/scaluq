@@ -22,7 +22,7 @@ for arg in "$@"; do
         relative_path="${arg_abs#$src_prefix}"
         # private headers under src can be included by tests directly
         echo "$arg_abs" >> "$TARGETS_FILE"
-        if [[ "$relative_path" == "gate/update_ops"* || "$relative_path" == "util/simd"* ]]; then
+        if [[ "$relative_path" == "gate/update_ops"* || "$relative_path" == "util/simd"* || "$relative_path" == "util/parallel.hpp" ]]; then
             echo "${CURRENT_DIR}/include/scaluq/gate/gate.hpp" >> "$TARGETS_FILE"
         else
             echo "${CURRENT_DIR}/include/scaluq/${relative_path/.cpp/.hpp}" >> "$TARGETS_FILE"

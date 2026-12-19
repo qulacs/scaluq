@@ -7,6 +7,7 @@
 #include <scaluq/state/state_vector_batched.hpp>
 #include <scaluq/types.hpp>
 
+#include "../util/parallel.hpp"
 #include "../util/simd_complex.hpp"
 
 namespace scaluq {

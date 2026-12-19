@@ -1,10 +1,9 @@
-from scaluq import StateVector
-import profiler
+import scaluq as sq
 
-nqubits = 14
-prec = "f64"
+info = sq.get_profile_info()
+print(f"Using {info['host_parallel_threshold_bytes']} bytes ({info['threshold_source']})")
 
-profile = profiler.Profile()
-space = profile.get_fast_space(nqubits, prec)
-
-state = StateVector(n_qubits=nqubits, precision=prec, space=space)
+space = "default" if info["default_backend"] == "host" else "host"
+state = sq.StateVector(14, space=space)
+sq.gate.X(0).update_quantum_state(state)
+print(state.get_amplitude_at(1))
