@@ -16,7 +16,7 @@
 #define KOKKOS_FORCEINLINE_FUNCTION inline
 #define KOKKOS_FUNCTION inline
 #define KOKKOS_LAMBDA [=]
-#define KOKKOS_CLASS_LAMBDA [=, *this]
+#define KOKKOS_CLASS_LAMBDA [ =, *this ]
 
 namespace Kokkos {
 
@@ -63,9 +63,14 @@ using DefaultExecutionSpace = OpenMP;
 struct LayoutRight {
     std::size_t dimension[8]{};
     std::size_t stride{};
-    explicit LayoutRight(std::size_t n0 = 0, std::size_t n1 = 0, std::size_t n2 = 0,
-                         std::size_t n3 = 0, std::size_t n4 = 0, std::size_t n5 = 0,
-                         std::size_t n6 = 0, std::size_t n7 = 0)
+    explicit LayoutRight(std::size_t n0 = 0,
+                         std::size_t n1 = 0,
+                         std::size_t n2 = 0,
+                         std::size_t n3 = 0,
+                         std::size_t n4 = 0,
+                         std::size_t n5 = 0,
+                         std::size_t n6 = 0,
+                         std::size_t n7 = 0)
         : dimension{n0, n1, n2, n3, n4, n5, n6, n7} {}
 };
 struct LayoutLeft {};
@@ -269,6 +274,7 @@ struct IndexType {};
 template <class ExecSpace = DefaultExecutionSpace, class... Properties>
 struct RangePolicy {
     RangePolicy(std::size_t, std::size_t) {}
+    RangePolicy& set_chunk_size(int) { return *this; }
     RangePolicy(const ExecSpace&, std::size_t, std::size_t) {}
 };
 
@@ -295,9 +301,13 @@ struct TeamPolicy {
     static int scratch_size_max(int) { return 0; }
     TeamPolicy& set_scratch_size(int, const PerTeam&) { return *this; }
     template <class Functor>
-    int team_size_recommended(const Functor&, ParallelForTag) const { return 1; }
+    int team_size_recommended(const Functor&, ParallelForTag) const {
+        return 1;
+    }
     template <class Functor>
-    int team_size_max(const Functor&, ParallelForTag) const { return 1; }
+    int team_size_max(const Functor&, ParallelForTag) const {
+        return 1;
+    }
 };
 
 // ── Thread-range helpers ───────────────────────────────────────────────────

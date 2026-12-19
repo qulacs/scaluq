@@ -1,3 +1,18 @@
+# Use the same profile compatibility key for native and Python builds of a checkout.
+if(NOT DEFINED SCALUQ_VERSION AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+    execute_process(COMMAND git describe --tags --always
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        OUTPUT_VARIABLE SCALUQ_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT SCALUQ_VERSION)
+    if(SKBUILD_PROJECT_VERSION_FULL)
+        set(SCALUQ_VERSION "${SKBUILD_PROJECT_VERSION_FULL}")
+    else()
+        set(SCALUQ_VERSION "uninstalled")
+    endif()
+endif()
+target_compile_definitions(scaluq_base PRIVATE SCALUQ_VERSION="${SCALUQ_VERSION}")
+
 foreach(LIBRARY IN LISTS SCALUQ_LIBRARIES)
     target_link_libraries(${LIBRARY} PUBLIC
         Kokkos::kokkos
@@ -13,6 +28,7 @@ foreach(LIBRARY IN LISTS SCALUQ_LIBRARIES)
     if(${LIBRARY} STREQUAL scaluq_base)
         target_sources(${LIBRARY} PRIVATE
             base/kokkos.cpp
+            base/profile.cpp
             base/util/utility.cpp
         )
     else()

@@ -64,10 +64,8 @@ struct FixedMatrixKernel {
                                : n == 2 ? "dense_matrix_gate_2x2"
                                : n == 4 ? "dense_matrix_gate_4x4"
                                         : "dense_matrix_gate_8x8";
-        Kokkos::parallel_for(
-            label,
-            Kokkos::RangePolicy<SpaceType<State::space>>(0, blocks),
-            KOKKOS_LAMBDA(std::uint64_t g) {
+        parallel_for<State::space, packets * lanes * sizeof(Complex<State::prec>)>(
+            label, blocks, KOKKOS_LAMBDA(std::uint64_t g) {
                 const auto base = insert_zero_at_mask_positions(g * lanes, skip_mask);
                 apply(state, base, offsets, prepared, std::make_index_sequence<packets>{});
             });

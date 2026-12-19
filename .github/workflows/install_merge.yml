@@ -407,7 +407,7 @@ jobs:
 
       - name: Install requirement (profiler extension)
         if: ${{ matrix.device == 'cpu' }}  # currently GPU runner is not supported
-        run: python -m pip install pytest-benchmark matplotlib
+        run: python -m pip install pytest matplotlib
 
       - name: Run pytest (profiler extension)
         if: ${{ matrix.device == 'cpu' }}  # currently GPU runner is not supported
