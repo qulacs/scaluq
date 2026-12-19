@@ -149,6 +149,18 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(eigen)
 
+# Highway
+# Only its headers are used. SOURCE_SUBDIR names a directory without a CMakeLists.txt, so its own
+# build is not added: there is no hwy target to compile or to export with scaluqTargets.
+FetchContent_Declare(
+    highway
+    GIT_REPOSITORY https://github.com/google/highway.git
+    GIT_TAG 1.4.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR hwy
+)
+FetchContent_MakeAvailable(highway)
+
 # nlohmann_json
 FetchContent_Declare(
     json

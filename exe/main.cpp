@@ -1,19 +1,22 @@
-#include <Kokkos_SIMD.hpp>
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <numbers>
 #include <scaluq/all.hpp>
 #include <scaluq/type/complex.hpp>
+#include <scaluq/util/utility.hpp>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
-#include "../src/gate/update_ops.hpp"
+#include "../src/gate/update_ops_matrix_fixed.hpp"
 
 namespace {
 using Space = std::integral_constant<scaluq::ExecutionSpace, scaluq::ExecutionSpace::Default>;
@@ -23,6 +26,7 @@ std::uint64_t max_qubits = 22;
 int warmup_iterations = 3;
 int measure_iterations = 10;
 bool include_extra_gates = false;
+bool general_dense = false;
 bool show_quartiles = false;
 
 struct Case {
@@ -262,6 +266,16 @@ void print_row(GateKind gate,
               << std::setw(11) << simd_diff << std::defaultfloat << " |\n";
 }
 
+// One when the gate kernels have no SIMD implementation for State.
+template <typename State>
+constexpr std::size_t gate_complex_lanes() {
+    if constexpr (scaluq::internal::supports_gate_simd<State>) {
+        return scaluq::internal::SimdComplex<State::prec>::complex_lanes;
+    } else {
+        return 1;
+    }
+}
+
 template <scaluq::Precision Prec>
 void run_case(GateKind gate,
               const Case& bench_case,
@@ -274,19 +288,21 @@ void run_case(GateKind gate,
     const std::uint64_t control_mask = mask_from(bench_case.controls);
     const std::uint64_t control_value_mask =
         value_mask_from(bench_case.controls, bench_case.control_values);
-    constexpr std::size_t complex_lanes =
-        scaluq::internal::SimdComplex<Prec>::complex_lanes;
+    constexpr std::size_t complex_lanes = gate_complex_lanes<State>();
     const std::uint64_t inlane_mask = complex_lanes - 1;
-    const char* path = (target_mask & inlane_mask) != 0
-                           ? ((control_mask & inlane_mask) == 0 ? "in-lane" : "scalar")
-                           : ((control_mask & inlane_mask) == 0 ? "contiguous" : "scalar");
+    const char* path = "scalar";
+    if constexpr (scaluq::internal::supports_gate_simd<State>) {
+        if (scaluq::internal::can_use_gate_simd(control_mask, initial)) {
+            path = (target_mask & inlane_mask) != 0 ? "in-lane" : "contiguous";
+        }
+    }
 
     State baseline_state = initial.copy();
     State simd_state = initial.copy();
 
     baseline_one_target_dense_matrix<Prec>(
         target_mask, control_mask, control_value_mask, internal_matrix, baseline_state);
-    scaluq::internal::one_target_dense_matrix_gate(
+    scaluq::internal::fixed_dense_matrix_gate(
         target_mask, control_mask, control_value_mask, internal_matrix, simd_state);
     Kokkos::fence();
 
@@ -304,7 +320,7 @@ void run_case(GateKind gate,
         iterations);
     auto simd_samples = measure(
         [&]() {
-            scaluq::internal::one_target_dense_matrix_gate(
+            scaluq::internal::fixed_dense_matrix_gate(
                 target_mask, control_mask, control_value_mask, internal_matrix, simd_state);
         },
         iterations);
@@ -316,7 +332,8 @@ void run_case(GateKind gate,
 }
 
 void print_table_header() {
-    std::cout << "| gate | coef pattern          | case               | target | controls  | path              | ";
+    std::cout << "| gate | coef pattern          | case               | target | controls  | path  "
+                 "            | ";
     if (show_quartiles) {
         std::cout << "scalar q1 ns | ";
     }
@@ -330,7 +347,8 @@ void print_table_header() {
     }
     std::cout << "speedup | max diff    |\n";
 
-    std::cout << "| ---  | ---                   | ---                | ---:   | ---       | ---               | ";
+    std::cout << "| ---  | ---                   | ---                | ---:   | ---       | ---   "
+                 "            | ";
     if (show_quartiles) {
         std::cout << "---:         | ";
     }
@@ -346,26 +364,51 @@ void print_table_header() {
 }
 
 template <scaluq::Precision Prec>
+void run_general_dense(const scaluq::StateVector<Prec, Space::value>& initial) {
+    // A normalized Fourier matrix keeps repeated applications bounded.
+    scaluq::ComplexMatrix matrix(16, 16);
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 16; ++c) matrix(r, c) = std::polar(0.25, std::numbers::pi * r * c / 8);
+    const auto mat =
+        scaluq::internal::convert_external_matrix_to_internal_matrix<Prec, Space::value>(matrix);
+    constexpr auto lanes = gate_complex_lanes<scaluq::StateVector<Prec, Space::value>>();
+    for (std::uint64_t targets : {0x0f, 0x35, 0x71, 0xf0}) {
+        if (targets >= initial.dim()) continue;
+        auto state = initial.copy();
+        const auto q = quartiles(
+            measure([&] { scaluq::internal::multi_dense_matrix_gate(targets, 0, 0, mat, state); }));
+        std::cout << "targets=0x" << std::hex << targets << std::dec
+                  << " K=" << (1ULL << std::popcount(targets & (lanes - 1)))
+                  << " median_ns=" << q.median;
+        if (show_quartiles) std::cout << " q1_ns=" << q.q1 << " q3_ns=" << q.q3;
+        std::cout << '\n';
+    }
+}
+
+template <scaluq::Precision Prec>
 void run_precision(std::uint64_t n_qubits, const std::vector<Case>& cases, const char* label) {
-    using Scalar = std::conditional_t<Prec == scaluq::Precision::F64, double, float>;
-    using Simd = Kokkos::Experimental::simd<Scalar>;
+    constexpr std::size_t complex_lanes =
+        gate_complex_lanes<scaluq::StateVector<Prec, Space::value>>();
     constexpr std::uint64_t seed = 314159;
 
     const auto initial = scaluq::StateVector<Prec, Space::value>::Haar_random_state(n_qubits, seed);
-    std::cout << "\nstate=StateVector precision=" << label << " simd_lanes=" << Simd::size()
+    std::cout << "\nstate=StateVector precision=" << label << " complex_lanes=" << complex_lanes
               << " n_qubits=" << n_qubits << " samples=" << measure_iterations << "\n";
+    if (general_dense) return run_general_dense(initial);
     print_table_header();
     const std::vector<GateKind> gates =
         include_extra_gates
-            ? std::vector<GateKind>{
-                  GateKind::X, GateKind::Y, GateKind::H, GateKind::RX, GateKind::U3}
+            ? std::vector<GateKind>{GateKind::X,
+                                    GateKind::Y,
+                                    GateKind::H,
+                                    GateKind::RX,
+                                    GateKind::U3}
             : std::vector<GateKind>{GateKind::X, GateKind::Y, GateKind::H, GateKind::RX};
     for (const auto gate : gates) {
         for (const auto& bench_case : cases) {
             run_case<Prec>(gate, bench_case, initial, measure_iterations);
         }
     }
-
 }
 }  // namespace
 
@@ -375,6 +418,8 @@ int main(int argc, char** argv) {
         const std::string argument = argv[i];
         if (argument == "--all-gates") {
             include_extra_gates = true;
+        } else if (argument == "--general-dense") {
+            general_dense = true;
         } else if (argument == "--quartiles") {
             show_quartiles = true;
         } else if (argument == "--min-qubits" && i + 1 < argc) {
@@ -392,15 +437,16 @@ int main(int argc, char** argv) {
     scaluq::initialize();
     {
         std::cout << "n_qubits=" << min_qubits << ".." << max_qubits
-                  << " warmup=" << warmup_iterations
-                  << " samples=" << measure_iterations
-                  << " gates=" << (include_extra_gates ? "X,Y,H,RX,U3" : "X,Y,H,RX")
+                  << " warmup=" << warmup_iterations << " samples=" << measure_iterations
+                  << " gates="
+                  << (general_dense         ? "dense16"
+                      : include_extra_gates ? "X,Y,H,RX,U3"
+                                            : "X,Y,H,RX")
                   << " quartiles=" << (show_quartiles ? "on" : "off") << "\n";
         for (std::uint64_t n_qubits = min_qubits; n_qubits <= max_qubits; ++n_qubits) {
             std::vector<Case> cases{{"target-0 in-lane", 0, {}, {}}};
             for (std::uint64_t target = 4; target < n_qubits; target += 4) {
-                cases.push_back(
-                    {"target-" + std::to_string(target) + " indexed", target, {}, {}});
+                cases.push_back({"target-" + std::to_string(target) + " indexed", target, {}, {}});
             }
             if (n_qubits > 4) {
                 cases.push_back({"target-0 control-4", 0, {4}, {1}});
@@ -409,8 +455,18 @@ int main(int argc, char** argv) {
             if (n_qubits > 8) {
                 cases.push_back({"target-4 control-8", 4, {8}, {1}});
             }
+#ifdef SCALUQ_FLOAT64
             run_precision<scaluq::Precision::F64>(n_qubits, cases, "f64");
+#endif
+#ifdef SCALUQ_FLOAT32
             run_precision<scaluq::Precision::F32>(n_qubits, cases, "f32");
+#endif
+#ifdef SCALUQ_FLOAT16
+            run_precision<scaluq::Precision::F16>(n_qubits, cases, "f16");
+#endif
+#ifdef SCALUQ_BFLOAT16
+            run_precision<scaluq::Precision::BF16>(n_qubits, cases, "bf16");
+#endif
         }
     }
     scaluq::finalize();

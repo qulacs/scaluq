@@ -3,6 +3,7 @@
 #include <Kokkos_Core.hpp>
 #include <Kokkos_StdAlgorithms.hpp>
 #include <algorithm>  // For std::copy
+#include <bit>
 #include <iostream>
 #include <ranges>
 #include <stdexcept>
@@ -186,7 +187,7 @@ wrapped_host_view(const std::vector<T>& vec) {
 
 // Copy a host vector to an existing one-dimensional view, converting elements if needed.
 template <typename Source, typename Value, class... Properties>
-    requires (!std::is_const_v<Value> && !std::is_pointer_v<Value> && !std::is_array_v<Value>)
+    requires(!std::is_const_v<Value> && !std::is_pointer_v<Value> && !std::is_array_v<Value>)
 void convert_vector_to_view(const std::vector<Source>& source,
                             const Kokkos::View<Value*, Properties...>& destination) {
     const auto count = source.size();

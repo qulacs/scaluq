@@ -7,83 +7,37 @@
 #include <scaluq/state/state_vector_batched.hpp>
 #include <scaluq/types.hpp>
 
+#include "../util/simd_complex.hpp"
+
 namespace scaluq {
 namespace internal {
 
 template <typename State>
-#if (defined(KOKKOS_ARCH_AVX2) || defined(KOKKOS_ARCH_AVX512XEON)) && !defined(__CUDACC__)
-inline constexpr bool supports_gate_simd = [] {
-    if constexpr ((State::space == ExecutionSpace::Host ||
-                   State::space == ExecutionSpace::HostSerial) &&
-                  (State::prec == Precision::F64 || State::prec == Precision::F32)) {
-        return SimdComplex<State::prec>::complex_lanes > 0;
-    }
-    return false;
-}();
+#ifdef SCALUQ_HAS_HOST_SIMD
+inline constexpr bool supports_gate_simd =
+    (State::space == ExecutionSpace::Host || State::space == ExecutionSpace::HostSerial) &&
+    SimdTraits<State::prec>::supported;
 #else
 inline constexpr bool supports_gate_simd = false;
 #endif
 
-template <typename SimdType, typename State>
+template <typename State>
     requires supports_gate_simd<State>
-inline bool can_use_gate_simd_for(std::uint64_t skip_mask, const State& state) {
-    constexpr std::size_t complex_lanes = SimdType::complex_lanes;
+inline bool can_use_gate_simd(std::uint64_t skip_mask, const State& state) {
+    constexpr std::size_t complex_lanes = SimdComplex<State::prec>::complex_lanes;
     const std::uint64_t span = state.dim() >> std::popcount(skip_mask);
     return span >= complex_lanes && (skip_mask & (complex_lanes - 1)) == 0;
 }
 
-template <typename State>
-    requires supports_gate_simd<State>
-inline bool can_use_gate_simd(std::uint64_t skip_mask, const State& state) {
-    return can_use_gate_simd_for<SimdComplex<State::prec>>(skip_mask, state);
-}
+template <Precision P, std::size_t N>
+using FixedMatrix = Kokkos::Array<Kokkos::Array<Complex<P>, N>, N>;
 
-template <CoefKind Kind = CoefKind::General, UpdatableStateVector State>
-void zero_target_dense_matrix_gate(std::uint64_t control_mask,
-                                   std::uint64_t control_value_mask,
-                                   Complex<State::prec> matrix,
-                                   State& state);
-
-template <CoefKind M00 = CoefKind::General,
-          CoefKind M01 = CoefKind::General,
-          CoefKind M10 = CoefKind::General,
-          CoefKind M11 = CoefKind::General,
-          UpdatableStateVector State>
-void one_target_dense_matrix_gate(std::uint64_t target_mask,
-                                  std::uint64_t control_mask,
-                                  std::uint64_t control_value_mask,
-                                  const Matrix2x2<State::prec>& matrix,
-                                  State& state);
-
-// clang-format off
-template <CoefKind M00 = CoefKind::General, CoefKind M01 = CoefKind::General, CoefKind M02 = CoefKind::General, CoefKind M03 = CoefKind::General,
-          CoefKind M10 = CoefKind::General, CoefKind M11 = CoefKind::General, CoefKind M12 = CoefKind::General, CoefKind M13 = CoefKind::General,
-          CoefKind M20 = CoefKind::General, CoefKind M21 = CoefKind::General, CoefKind M22 = CoefKind::General, CoefKind M23 = CoefKind::General,
-          CoefKind M30 = CoefKind::General, CoefKind M31 = CoefKind::General, CoefKind M32 = CoefKind::General, CoefKind M33 = CoefKind::General,
-          UpdatableStateVector State>
-// clang-format on
-void two_target_dense_matrix_gate(std::uint64_t target_mask,
-                                  std::uint64_t control_mask,
-                                  std::uint64_t control_value_mask,
-                                  const Matrix4x4<State::prec>& matrix,
-                                  State& state);
-
-// clang-format off
-template <CoefKind M00 = CoefKind::General, CoefKind M01 = CoefKind::General, CoefKind M02 = CoefKind::General, CoefKind M03 = CoefKind::General, CoefKind M04 = CoefKind::General, CoefKind M05 = CoefKind::General, CoefKind M06 = CoefKind::General, CoefKind M07 = CoefKind::General,
-          CoefKind M10 = CoefKind::General, CoefKind M11 = CoefKind::General, CoefKind M12 = CoefKind::General, CoefKind M13 = CoefKind::General, CoefKind M14 = CoefKind::General, CoefKind M15 = CoefKind::General, CoefKind M16 = CoefKind::General, CoefKind M17 = CoefKind::General,
-          CoefKind M20 = CoefKind::General, CoefKind M21 = CoefKind::General, CoefKind M22 = CoefKind::General, CoefKind M23 = CoefKind::General, CoefKind M24 = CoefKind::General, CoefKind M25 = CoefKind::General, CoefKind M26 = CoefKind::General, CoefKind M27 = CoefKind::General,
-          CoefKind M30 = CoefKind::General, CoefKind M31 = CoefKind::General, CoefKind M32 = CoefKind::General, CoefKind M33 = CoefKind::General, CoefKind M34 = CoefKind::General, CoefKind M35 = CoefKind::General, CoefKind M36 = CoefKind::General, CoefKind M37 = CoefKind::General,
-          CoefKind M40 = CoefKind::General, CoefKind M41 = CoefKind::General, CoefKind M42 = CoefKind::General, CoefKind M43 = CoefKind::General, CoefKind M44 = CoefKind::General, CoefKind M45 = CoefKind::General, CoefKind M46 = CoefKind::General, CoefKind M47 = CoefKind::General,
-          CoefKind M50 = CoefKind::General, CoefKind M51 = CoefKind::General, CoefKind M52 = CoefKind::General, CoefKind M53 = CoefKind::General, CoefKind M54 = CoefKind::General, CoefKind M55 = CoefKind::General, CoefKind M56 = CoefKind::General, CoefKind M57 = CoefKind::General,
-          CoefKind M60 = CoefKind::General, CoefKind M61 = CoefKind::General, CoefKind M62 = CoefKind::General, CoefKind M63 = CoefKind::General, CoefKind M64 = CoefKind::General, CoefKind M65 = CoefKind::General, CoefKind M66 = CoefKind::General, CoefKind M67 = CoefKind::General,
-          CoefKind M70 = CoefKind::General, CoefKind M71 = CoefKind::General, CoefKind M72 = CoefKind::General, CoefKind M73 = CoefKind::General, CoefKind M74 = CoefKind::General, CoefKind M75 = CoefKind::General, CoefKind M76 = CoefKind::General, CoefKind M77 = CoefKind::General,
-          UpdatableStateVector State>
-// clang-format on
-void three_target_dense_matrix_gate(std::uint64_t target_mask,
-                                    std::uint64_t control_mask,
-                                    std::uint64_t control_value_mask,
-                                    const Matrix8x8<State::prec>& matrix,
-                                  State& state);
+template <CoefKind... Kinds, UpdatableStateVector State, std::size_t N>
+void fixed_dense_matrix_gate(std::uint64_t target_mask,
+                             std::uint64_t control_mask,
+                             std::uint64_t control_value_mask,
+                             const FixedMatrix<State::prec, N>& matrix,
+                             State& state);
 
 template <UpdatableStateVector State>
 void multi_dense_matrix_gate(std::uint64_t target_mask,
@@ -99,14 +53,17 @@ void sparse_matrix_gate(std::uint64_t target_mask,
                         const SparseMatrix<State::prec, State::space>& mat,
                         State& state);
 
-template <CoefKind Kind = CoefKind::General, UpdatableStateVector State>
+template <CoefKind... Kinds, UpdatableStateVector State>
 inline void one_target_phase_gate(std::uint64_t target_mask,
                                   std::uint64_t control_mask,
                                   std::uint64_t control_value_mask,
                                   Complex<State::prec> phase,
                                   State& state) {
-    zero_target_dense_matrix_gate<Kind>(
-        control_mask | target_mask, control_value_mask | target_mask, phase, state);
+    fixed_dense_matrix_gate<Kinds...>(0,
+                                      control_mask | target_mask,
+                                      control_value_mask | target_mask,
+                                      FixedMatrix<State::prec, 1>{{{{phase}}}},
+                                      state);
 }
 
 template <UpdatableStateVector State>
@@ -115,10 +72,9 @@ inline void global_phase_gate(std::uint64_t,
                               std::uint64_t control_value_mask,
                               Float<State::prec> angle,
                               State& state) {
-    zero_target_dense_matrix_gate(control_mask,
-                                  control_value_mask,
-                                  internal::polar<State::prec>(Float<State::prec>{1}, angle),
-                                  state);
+    const auto phase = internal::polar<State::prec>(Float<State::prec>{1}, angle);
+    fixed_dense_matrix_gate(
+        0, control_mask, control_value_mask, FixedMatrix<State::prec, 1>{{{{phase}}}}, state);
 }
 
 template <UpdatableStateVector State>
@@ -129,7 +85,7 @@ inline void x_gate(std::uint64_t target_mask,
                    std::uint64_t control_mask,
                    std::uint64_t control_value_mask,
                    State& state) {
-    one_target_dense_matrix_gate<CoefKind::Zero, CoefKind::One, CoefKind::One, CoefKind::Zero>(
+    fixed_dense_matrix_gate<CoefKind::Zero, CoefKind::One, CoefKind::One, CoefKind::Zero>(
         target_mask, control_mask, control_value_mask, X_GATE<State::prec>(), state);
 }
 
@@ -138,7 +94,7 @@ inline void y_gate(std::uint64_t target_mask,
                    std::uint64_t control_mask,
                    std::uint64_t control_value_mask,
                    State& state) {
-    one_target_dense_matrix_gate<CoefKind::Zero, CoefKind::Imag, CoefKind::Imag, CoefKind::Zero>(
+    fixed_dense_matrix_gate<CoefKind::Zero, CoefKind::Imag, CoefKind::Imag, CoefKind::Zero>(
         target_mask, control_mask, control_value_mask, Y_GATE<State::prec>(), state);
 }
 
@@ -156,7 +112,7 @@ inline void h_gate(std::uint64_t target_mask,
                    std::uint64_t control_mask,
                    std::uint64_t control_value_mask,
                    State& state) {
-    one_target_dense_matrix_gate<CoefKind::Real, CoefKind::Real, CoefKind::Real, CoefKind::Real>(
+    fixed_dense_matrix_gate<CoefKind::Real, CoefKind::Real, CoefKind::Real, CoefKind::Real>(
         target_mask, control_mask, control_value_mask, HADAMARD_MATRIX<State::prec>(), state);
 }
 
@@ -207,7 +163,7 @@ inline void sqrtx_gate(std::uint64_t target_mask,
                        std::uint64_t control_mask,
                        std::uint64_t control_value_mask,
                        State& state) {
-    one_target_dense_matrix_gate(
+    fixed_dense_matrix_gate(
         target_mask, control_mask, control_value_mask, SQRT_X_GATE_MATRIX<State::prec>(), state);
 }
 
@@ -216,11 +172,11 @@ inline void sqrtxdag_gate(std::uint64_t target_mask,
                           std::uint64_t control_mask,
                           std::uint64_t control_value_mask,
                           State& state) {
-    one_target_dense_matrix_gate(target_mask,
-                                 control_mask,
-                                 control_value_mask,
-                                 SQRT_X_DAG_GATE_MATRIX<State::prec>(),
-                                 state);
+    fixed_dense_matrix_gate(target_mask,
+                            control_mask,
+                            control_value_mask,
+                            SQRT_X_DAG_GATE_MATRIX<State::prec>(),
+                            state);
 }
 
 template <UpdatableStateVector State>
@@ -228,7 +184,7 @@ inline void sqrty_gate(std::uint64_t target_mask,
                        std::uint64_t control_mask,
                        std::uint64_t control_value_mask,
                        State& state) {
-    one_target_dense_matrix_gate(
+    fixed_dense_matrix_gate(
         target_mask, control_mask, control_value_mask, SQRT_Y_GATE_MATRIX<State::prec>(), state);
 }
 
@@ -237,11 +193,11 @@ inline void sqrtydag_gate(std::uint64_t target_mask,
                           std::uint64_t control_mask,
                           std::uint64_t control_value_mask,
                           State& state) {
-    one_target_dense_matrix_gate(target_mask,
-                                 control_mask,
-                                 control_value_mask,
-                                 SQRT_Y_DAG_GATE_MATRIX<State::prec>(),
-                                 state);
+    fixed_dense_matrix_gate(target_mask,
+                            control_mask,
+                            control_value_mask,
+                            SQRT_Y_DAG_GATE_MATRIX<State::prec>(),
+                            state);
 }
 
 template <UpdatableStateVector State>
@@ -249,7 +205,7 @@ inline void p0_gate(std::uint64_t target_mask,
                     std::uint64_t control_mask,
                     std::uint64_t control_value_mask,
                     State& state) {
-    one_target_dense_matrix_gate<CoefKind::One, CoefKind::Zero, CoefKind::Zero, CoefKind::Zero>(
+    fixed_dense_matrix_gate<CoefKind::One, CoefKind::Zero, CoefKind::Zero, CoefKind::Zero>(
         target_mask, control_mask, control_value_mask, PROJ_0_MATRIX<State::prec>(), state);
 }
 
@@ -258,7 +214,7 @@ inline void p1_gate(std::uint64_t target_mask,
                     std::uint64_t control_mask,
                     std::uint64_t control_value_mask,
                     State& state) {
-    one_target_dense_matrix_gate<CoefKind::Zero, CoefKind::Zero, CoefKind::Zero, CoefKind::One>(
+    fixed_dense_matrix_gate<CoefKind::Zero, CoefKind::Zero, CoefKind::Zero, CoefKind::One>(
         target_mask, control_mask, control_value_mask, PROJ_1_MATRIX<State::prec>(), state);
 }
 
@@ -273,7 +229,7 @@ inline void rx_gate(std::uint64_t target_mask,
     const Float<State::prec> sinval = internal::sin(angle / Float<State::prec>{2});
     const Matrix2x2<State::prec> matrix = {
         {{{cosval, ComplexType(0, -sinval)}}, {{ComplexType(0, -sinval), cosval}}}};
-    one_target_dense_matrix_gate<CoefKind::Real, CoefKind::Imag, CoefKind::Imag, CoefKind::Real>(
+    fixed_dense_matrix_gate<CoefKind::Real, CoefKind::Imag, CoefKind::Imag, CoefKind::Real>(
         target_mask, control_mask, control_value_mask, matrix, state);
 }
 template <Precision Prec, ExecutionSpace Space>
@@ -293,7 +249,7 @@ inline void ry_gate(std::uint64_t target_mask,
     const Float<State::prec> cosval = internal::cos(angle / Float<State::prec>{2});
     const Float<State::prec> sinval = internal::sin(angle / Float<State::prec>{2});
     const Matrix2x2<State::prec> matrix = {{{{cosval, -sinval}}, {{sinval, cosval}}}};
-    one_target_dense_matrix_gate<CoefKind::Real, CoefKind::Real, CoefKind::Real, CoefKind::Real>(
+    fixed_dense_matrix_gate<CoefKind::Real, CoefKind::Real, CoefKind::Real, CoefKind::Real>(
         target_mask, control_mask, control_value_mask, matrix, state);
 }
 template <Precision Prec, ExecutionSpace Space>
@@ -315,10 +271,7 @@ inline void rz_gate(std::uint64_t target_mask,
     const Float<State::prec> sinval = internal::sin(angle / Float<State::prec>{2});
     const Matrix2x2<State::prec> matrix = {{{{ComplexType(cosval, -sinval), ComplexType{}}},
                                             {{ComplexType{}, ComplexType(cosval, sinval)}}}};
-    one_target_dense_matrix_gate<CoefKind::General,
-                                 CoefKind::Zero,
-                                 CoefKind::Zero,
-                                 CoefKind::General>(
+    fixed_dense_matrix_gate<CoefKind::General, CoefKind::Zero, CoefKind::Zero, CoefKind::General>(
         target_mask, control_mask, control_value_mask, matrix, state);
 }
 template <Precision Prec, ExecutionSpace Space>
@@ -361,7 +314,7 @@ inline void u2_gate(std::uint64_t target_mask,
                     Float<State::prec> phi,
                     Float<State::prec> lambda,
                     State& state) {
-    one_target_dense_matrix_gate(
+    fixed_dense_matrix_gate(
         target_mask,
         control_mask,
         control_value_mask,
@@ -378,11 +331,11 @@ inline void u3_gate(std::uint64_t target_mask,
                     Float<State::prec> phi,
                     Float<State::prec> lambda,
                     State& state) {
-    one_target_dense_matrix_gate(target_mask,
-                                 control_mask,
-                                 control_value_mask,
-                                 get_IBMQ_matrix<State::prec>(theta, phi, lambda),
-                                 state);
+    fixed_dense_matrix_gate(target_mask,
+                            control_mask,
+                            control_value_mask,
+                            get_IBMQ_matrix<State::prec>(theta, phi, lambda),
+                            state);
 }
 
 template <UpdatableStateVector State>
