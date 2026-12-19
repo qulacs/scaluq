@@ -38,6 +38,9 @@ using F16 = _Float16;
 using F16 = sycl::half;
 #elif STDFLOAT_ENABLED && defined(__STDCPP_FLOAT16_T__)
 using F16 = std::float16_t;
+#elif defined(__clang__) && defined(__FLT16_MANT_DIG__)
+// Clang exposes binary16 in C++20 before <stdfloat> is available.
+using F16 = _Float16;
 #else
 static_assert(false, "This compiler does not support standard F16 type.");
 #endif
@@ -97,6 +100,9 @@ using BF16 = hip_bfloat16;
 using BF16 = sycl::ext::oneapi::bfloat16;
 #elif STDFLOAT_ENABLED && defined(__STDCPP_BFLOAT16_T__)
 using BF16 = std::bfloat16_t;
+#elif defined(__clang__)
+// Clang provides a native bfloat16 type in C++20 without std::bfloat16_t.
+using BF16 = __bf16;
 #else
 static_assert(false, "This compiler does not support standard BF16 type.");
 #endif

@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
+#include <cstring>
 #include <scaluq/gate/gate_factory.hpp>
 
 #include "../../src/gate/update_ops.hpp"
@@ -33,7 +35,7 @@ void check_general_dense() {
     }();
     // Small matrices check the generic entry point, which may also be used directly.
     // Four or more targets exercise the public gate's general-matrix dispatch.
-    for (std::uint64_t targets : {0x0, 0x1, 0x5, 0x15, 0xf, 0xf0, 0x55, 0xdb, 0xff}) {
+    for (std::uint64_t targets : {0x0, 0x1, 0x3, 0x5, 0x15, 0xf, 0xf0, 0x55, 0xdb, 0xff}) {
         std::vector<std::uint64_t> positions;
         for (unsigned q = 0; q < qubits; ++q)
             if (targets & (1ULL << q)) positions.push_back(q);
@@ -108,5 +110,112 @@ void check_general_dense() {
 TYPED_TEST(GeneralDenseMatrixTest, TargetsControlsAndBatches) {
     check_general_dense<TestFixture::Prec, TestFixture::Space, false>();
     check_general_dense<TestFixture::Prec, TestFixture::Space, true>();
+}
+
+TYPED_TEST(GeneralDenseMatrixTest, InLaneSwapAndPermutation) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    auto state = StateVectorBatched<P, S>::uninitialized_state(2, 6);
+    std::vector<std::vector<StdComplex>> expected(2, std::vector<StdComplex>(64));
+    for (std::size_t b = 0; b < expected.size(); ++b)
+        for (std::size_t i = 0; i < 64; ++i) expected[b][i] = StdComplex(i + 64 * b, 63 - i);
+    state.load(expected);
+    gate::Swap<P>(0, 1, {3}, {0})->update_quantum_state(state);
+    for (auto& row : expected)
+        for (std::size_t i = 0; i < 64; ++i)
+            if ((i & 11) == 1) std::swap(row[i], row[i ^ 3]);
+    EXPECT_EQ(state.get_amplitudes(), expected);
+
+    scaluq::internal::permutation_gate({}, state);
+    scaluq::internal::permutation_gate({{1, 1}, {5, 4}, {0, 1}}, state);
+    for (auto& row : expected) {
+        const auto input = row;
+        for (std::size_t i = 0; i < 64; ++i) {
+            const auto j = (i & 12) | ((i & 17) << 1) | ((i & 34) >> 1);
+            row[i] = input[j];
+        }
+    }
+    EXPECT_EQ(state.get_amplitudes(), expected);
+}
+
+TYPED_TEST(GeneralDenseMatrixTest, PermutationPreservesHalfBits) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    if constexpr ((P == Precision::F16 || P == Precision::BF16) &&
+                  (S == ExecutionSpace::Host || S == ExecutionSpace::HostSerial)) {
+        using Scalar = scaluq::internal::Float<P>;
+        auto state = StateVector<P, S>::uninitialized_state(6);
+        state.set_zero_norm_state();
+        constexpr std::uint16_t nan = P == Precision::F16 ? 0x7c01 : 0x7f81;
+        // Clang can quiet a signaling BF16 NaN during floating-point assignment.
+        std::memcpy(&state.at_unsafe(17).real(), &nan, sizeof(nan));
+        ASSERT_EQ(std::bit_cast<std::uint16_t>(state.at_unsafe(17).real()), nan);
+        state.at_unsafe(17).imag() = std::bit_cast<Scalar>(std::uint16_t{0x8000});
+        scaluq::internal::permutation_gate({{4, 5}, {0, 1}}, state);
+        EXPECT_EQ(std::bit_cast<std::uint16_t>(state.at_unsafe(34).real()), nan);
+        EXPECT_EQ(std::bit_cast<std::uint16_t>(state.at_unsafe(34).imag()), 0x8000);
+    }
+}
+
+TYPED_TEST(GeneralDenseMatrixTest, BatchedCancellationAcrossLaneLayouts) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    using State = StateVectorBatched<P, S>;
+    constexpr std::uint64_t lanes = [] {
+        if constexpr (scaluq::internal::supports_gate_simd<State>)
+            return scaluq::internal::SimdComplex<P>::complex_lanes;
+        else
+            return 1;
+    }();
+
+    // The parity-weighted sum of any affine function of four bits vanishes. Only
+    // the scaled bitwise complement survives this non-unitary matrix product.
+    const StdComplex scale(0.5, 0.25);
+    ComplexMatrix matrix(16, 16);
+    for (int r = 0; r < 16; ++r) {
+        for (unsigned c = 0; c < 16; ++c)
+            matrix(r, c) = std::popcount(c) % 2 ? StdComplex(-1, 1) : StdComplex(1, -1);
+        matrix(r, r ^ 15) += scale;
+    }
+    const auto mat = convert_external_matrix_to_internal_matrix<P, S>(matrix);
+
+    // K = 1, 2, 4, including non-contiguous lane bits {0, 2} on wide vectors.
+    // Fill all bits between the packet and the control to get one block per batch.
+    for (std::uint64_t low : {0, 1, 3, 5}) {
+        if (low >= lanes) continue;
+        const auto control = lanes << (4 - std::popcount(low));
+        const auto targets = (control - lanes) | low;
+        const auto qubits = std::bit_width(control);
+        struct Case {
+            unsigned batch;
+            std::uint64_t mask, value;
+        };
+        for (auto [batch, mask, value] : {Case{0, 0, 0},
+                                          Case{1, control, 0},
+                                          Case{1, control, control},
+                                          Case{1, 0, 0},
+                                          Case{2, control, control},
+                                          Case{3, control, control}}) {
+            std::vector<std::vector<StdComplex>> input(batch, std::vector<StdComplex>(2 * control));
+            for (unsigned b = 0; b < batch; ++b)
+                for (std::size_t i = 0; i < input[b].size(); ++i)
+                    input[b][i] = StdComplex(std::popcount(i & 0x133) - 2 + static_cast<int>(b),
+                                             std::popcount(i & 0xcc) - 2);
+            auto state = State::uninitialized_state(batch, qubits);
+            state.load(input);
+            multi_dense_matrix_gate(targets, mask, value, mat, state);
+            const auto actual = state.get_amplitudes();
+            ASSERT_EQ(actual.size(), batch);
+            for (unsigned b = 0; b < batch; ++b) {
+                for (std::size_t i = 0; i < input[b].size(); ++i) {
+                    const auto expected =
+                        (i & mask) == value ? scale * input[b][i ^ targets] : input[b][i];
+                    ASSERT_EQ(actual[b][i], expected)
+                        << "targets=" << targets << " controls=" << mask << " value=" << value
+                        << " batch=" << b << " index=" << i;
+                }
+            }
+        }
+    }
 }
 }  // namespace

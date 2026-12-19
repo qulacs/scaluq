@@ -10,6 +10,7 @@ function(exe name)
         target_link_libraries(${name} PRIVATE GTest::gtest_main)
     endif(SCALUQ_USE_TEST)
     target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_include_directories(${name} SYSTEM PRIVATE ${highway_SOURCE_DIR})
 endfunction()
 
 exe(main)
