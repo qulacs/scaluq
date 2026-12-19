@@ -687,10 +687,8 @@ TYPED_TEST(BatchedGateTest, SingleQubitPauliRotationBatchedControls) {
             for (std::uint64_t base = 0; base < expected.size(); ++base) {
                 if ((base & (1ULL << 2)) != 0 || (base & 1ULL) == 0) continue;
                 const std::uint64_t one = base | (1ULL << 2);
-                expected[base] = matrix(0, 0) * initial[b][base] +
-                                 matrix(0, 1) * initial[b][one];
-                expected[one] = matrix(1, 0) * initial[b][base] +
-                               matrix(1, 1) * initial[b][one];
+                expected[base] = matrix(0, 0) * initial[b][base] + matrix(0, 1) * initial[b][one];
+                expected[one] = matrix(1, 0) * initial[b][base] + matrix(1, 1) * initial[b][one];
             }
             for (std::uint64_t i = 0; i < expected.size(); ++i)
                 check_near<Prec>(actual[b][i], expected[i]);
@@ -703,6 +701,84 @@ TYPED_TEST(BatchedGateTest, ApplyI) {
     constexpr ExecutionSpace Space = TestFixture::Space;
     run_random_batched_gate_apply<Prec, Space, gate::I<Prec>>(5);
 }
+
+TYPED_TEST(BatchedGateTest, GatePacketRunsStayWithinEachRow) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    for (std::uint64_t n : {1, 2, 3, 12}) {
+        SCOPED_TRACE(n);
+        // On HostSerial, 129 short rows also leave a partial block of flat indices.
+        StateVectorBatched<Prec, Space> states(n == 12 ? 5 : 129, n);
+        std::vector<std::vector<StdComplex>> initial(states.batch_size(),
+                                                     std::vector<StdComplex>(states.dim()));
+        for (std::uint64_t b = 0; b < states.batch_size(); ++b) {
+            for (std::uint64_t i = 0; i < states.dim(); ++i) {
+                // Unique amplitudes with both components exactly representable even in BF16.
+                const auto k = b * states.dim() + i;
+                initial[b][i] = StdComplex(1 + k % 128, 1 + k / 128);
+            }
+        }
+
+        const auto check = [&](const std::vector<std::uint64_t>& targets,
+                               const std::vector<std::uint64_t>& controls = {},
+                               const std::vector<std::uint64_t>& values = {}) {
+            SCOPED_TRACE(::testing::PrintToString(targets));
+            SCOPED_TRACE(::testing::PrintToString(controls));
+            // Each output reads the next target index, cyclically, and multiplies it by i.
+            const auto dim = 1ULL << targets.size();
+            ComplexMatrix matrix = ComplexMatrix::Zero(dim, dim);
+            for (std::uint64_t r = 0; r < dim; ++r) matrix(r, (r + 1) % dim) = StdComplex(0, 1);
+            states.load(initial);
+            gate::DenseMatrix<Prec, Space>(targets, matrix, controls, values)
+                ->update_quantum_state(states);
+            const auto actual = states.get_amplitudes();
+            for (std::uint64_t i = 0; i < states.dim(); ++i) {
+                bool active = true;
+                for (std::size_t j = 0; j < controls.size(); ++j)
+                    active &= ((i >> controls[j]) & 1) == values[j];
+                // Propagate the carry directly through the target qubits.
+                auto src = i;
+                for (auto q : targets) {
+                    src ^= 1ULL << q;
+                    if (src & (1ULL << q)) break;
+                }
+                for (std::uint64_t b = 0; b < states.batch_size(); ++b) {
+                    const auto z = initial[b][src];
+                    const auto expected = active ? StdComplex(-z.imag(), z.real()) : initial[b][i];
+                    ASSERT_EQ(actual[b][i], expected) << "batch=" << b << " basis=" << i;
+                }
+            }
+        };
+
+        check({});
+        check({0});
+        if (n >= 2) check({0, 1});
+        if (n >= 3) check({0, 1, 2});
+        if (n >= 2) check({}, {0}, {1});
+        if (n != 12) continue;
+
+        // Exercise both sides of the packet cap, mixed lane/outer targets and open controls.
+        for (std::uint64_t q : {4, 5, 6, 7}) check({q}, {11}, {0});
+        check({11}, {5}, {1});
+        check({0, 9}, {7}, {1});
+        check({6, 11}, {8}, {0});
+        check({0, 5, 11}, {8}, {1});
+        check({7, 9, 11}, {5, 10}, {1, 0});
+
+        // Low controls exercise strided runs, including a free bit below the control.
+        // Adjacent controls leave no free bits between them.
+        check({7, 9, 11}, {0, 1}, {1, 0});
+        check({8, 11}, {1, 4}, {0, 1});
+        check({7, 9, 11}, {0, 2}, {0, 1});
+        for (std::uint64_t control : {0, 1}) {
+            check({}, {control}, {1});
+            check({11}, {control}, {0});
+            check({4, 11}, {control}, {1});
+            check({4, 7, 11}, {control, 6}, {0, 1});
+        }
+    }
+}
+
 TYPED_TEST(BatchedGateTest, ApplyGlobalPhase) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
@@ -713,6 +789,25 @@ TYPED_TEST(BatchedGateTest, ApplyX) {
     constexpr ExecutionSpace Space = TestFixture::Space;
     run_random_batched_gate_apply<Prec, Space, gate::X<Prec>>(5, make_X);
 }
+
+TYPED_TEST(BatchedGateTest, ControlledPairsAcrossRows) {
+    constexpr auto prec = TestFixture::Prec;
+    // Two active pairs per row. A group of four spans two rows, while an odd
+    // batch leaves an incomplete group.
+    for (std::uint64_t rows : {3, 6}) {
+        StateVectorBatched<prec, TestFixture::Space> states(rows, 3);
+        std::vector input(rows, std::vector<StdComplex>(8));
+        for (std::uint64_t r = 0; r < rows; ++r)
+            for (std::uint64_t i = 0; i < 8; ++i) input[r][i] = 8 * r + i;
+        states.load(input);
+        gate::CX<prec>(0, 2)->update_quantum_state(states);
+        const auto actual = states.get_amplitudes();
+        for (std::uint64_t r = 0; r < rows; ++r)
+            for (std::uint64_t i = 0; i < 8; ++i)
+                EXPECT_EQ(actual[r][i], input[r][(i & 1) ? i ^ 4 : i]);
+    }
+}
+
 TYPED_TEST(BatchedGateTest, ApplyY) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;

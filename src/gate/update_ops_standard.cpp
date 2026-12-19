@@ -173,20 +173,14 @@ void swap_gate_packet(std::uint64_t target_mask,
                       std::uint64_t control_mask,
                       std::uint64_t control_value_mask,
                       State& state) {
-    constexpr std::size_t complex_lanes = Packet::complex_lanes;
-    const std::uint64_t lower_target_mask = target_mask & -target_mask;
-    const std::uint64_t upper_target_mask = target_mask ^ lower_target_mask;
-    const std::uint64_t skip_mask = target_mask | control_mask;
-    const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
-    parallel_for<State::space, 2 * complex_lanes * sizeof(Complex<State::prec>)>(
-        "swap_gate_packet", flat_span / complex_lanes, KOKKOS_LAMBDA(std::uint64_t g) {
-            const std::uint64_t compressed_base = g * complex_lanes;
-            const std::uint64_t basis =
-                insert_zero_at_mask_positions(compressed_base, skip_mask) | control_value_mask;
-            const std::uint64_t basis1 = basis | lower_target_mask;
-            const std::uint64_t basis2 = basis | upper_target_mask;
-            Packet::swap_aligned(&state.at_unsafe(basis1), &state.at_unsafe(basis2));
-        });
+    const auto lower = target_mask & -target_mask;
+    const auto upper = target_mask ^ lower;
+    parallel_for_gate_packets<Packet, 2>(
+        "swap_gate_packet",
+        state,
+        target_mask | control_mask,
+        control_value_mask,
+        KOKKOS_LAMBDA(Complex<State::prec> * p) { Packet::swap_aligned(p + lower, p + upper); });
 }
 
 template <UpdatableStateVector State>
