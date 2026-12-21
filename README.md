@@ -91,6 +91,7 @@ Build options can be specified using environment variables when running `script/
 | `CMAKE_CXX_COMPILER`   | -           | See [CMake Documentation](https://cmake.org/cmake/help/latest/variable/CMAKE_LANG_COMPILER.html) |
 | `CMAKE_BUILD_TYPE`     | -           | See [CMake Documentation](https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html) |
 | `CMAKE_INSTALL_PREFIX` | -           | See [CMake Documentation](https://cmake.org/cmake/help/latest/variable/CMAKE_INSTALL_PREFIX.html) |
+| `SCALUQ_COMPILE_JOBS`  | -           | Maximum number of concurrent compile jobs with Ninja (positive integer, e.g., `SCALUQ_COMPILE_JOBS=2`) |
 | `SCALUQ_USE_OMP`       | `ON`        | Use OpenMP for parallel computation on CPU |
 | `SCALUQ_USE_CUDA`      | `OFF`       | Enable parallel computation using GPU (CUDA) |
 | `SCALUQ_CUDA_F32_FAST_REDUCTIONS` | `OFF` | Accumulate CUDA F32 single-state reductions in FP32 |
