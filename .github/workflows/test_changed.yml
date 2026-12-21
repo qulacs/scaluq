@@ -137,17 +137,17 @@ jobs:
             tests/**/*.hpp
             tests/**/*.cpp
 
-      - name: Install Ninja (Linux)
+      - name: Install build dependencies (Linux)
         if: ${{ (steps.check-build-files.outputs.any_changed == 'true' || steps.check-source-files.outputs.any_changed == 'true') && matrix.os-arch == 'linux-x86_64' }}
-        run: sudo apt update && sudo apt install -y ninja-build
-
-      - name: Install mold (Linux)
-        if: ${{ (steps.check-build-files.outputs.any_changed == 'true' || steps.check-source-files.outputs.any_changed == 'true') && matrix.os-arch == 'linux-x86_64' }}
-        run: sudo apt update && sudo apt install -y mold
-
-      - name: Install libomp (Linux clang)
-        if: ${{ (steps.check-build-files.outputs.any_changed == 'true' || steps.check-source-files.outputs.any_changed == 'true') && matrix.os-arch == 'linux-x86_64' && matrix.compiler == 'clang' }}
-        run: sudo apt update && sudo apt install -y libomp-dev
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          packages=(ninja-build mold)
+          if [[ "$COMPILER" == "clang" ]]; then
+            packages+=(libomp-dev)
+          fi
+          sudo apt-get update
+          sudo apt-get install -y "${packages[@]}"
 
       - name: Install libomp (macOS clang)
         if: ${{ (steps.check-build-files.outputs.any_changed == 'true' || steps.check-source-files.outputs.any_changed == 'true') && matrix.os-arch == 'macos-arm64' && matrix.compiler == 'clang' }}
@@ -164,8 +164,14 @@ jobs:
 
       - name: Free Disk Space (gpu)
         if: ${{ (matrix.device == 'cuda' || matrix.device == 'hip' || matrix.device == 'sycl') && (steps.check-build-files.outputs.any_changed == 'true' || steps.check-source-files.outputs.any_changed == 'true') }}
+        shell: bash
         run: |
           df -h
+          available_bytes=$(df -B1 --output=avail / | awk 'NR == 2 { print $1 }')
+          if (( available_bytes >= 50 * 1024 * 1024 * 1024 )); then
+            echo "Skipping disk cleanup (at least 50 GiB free on /)"
+            exit 0
+          fi
           echo "Remove Android library"
           sudo rm -rf /usr/local/lib/android
           echo "Remove .NET runtime"
@@ -179,6 +185,7 @@ jobs:
         if: ${{ matrix.device == 'cuda' && (steps.check-build-files.outputs.any_changed == 'true' || steps.check-source-files.outputs.any_changed == 'true') }}
         uses: Jimver/cuda-toolkit@v0.2.35
         with:
+          use-github-cache: false
           cuda: "12.9.1"
           method: "local"
           linux-local-args: '["--toolkit"]'
