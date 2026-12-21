@@ -45,6 +45,7 @@ The build options are below.
 | `CMAKE_CXX_COMPILER`   | -           | See [CMake Documentation](https://cmake.org/cmake/help/latest/variable/CMAKE_LANG_COMPILER.html) |
 | `CMAKE_BUILD_TYPE`     | -           | See [CMake Documentation](https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html) |
 | `CMAKE_INSTALL_PREFIX` | -           | See [CMake Documentation](https://cmake.org/cmake/help/latest/variable/CMAKE_INSTALL_PREFIX.html) |
+| `SCALUQ_COMPILE_JOBS`  | -           | Maximum number of concurrent compile jobs with Ninja (positive integer; unset: no limit, e.g., `SCALUQ_COMPILE_JOBS=2`) |
 | `SCALUQ_USE_OMP`       | `ON`        | Use OpenMP for parallel computation on CPU |
 | `SCALUQ_USE_CUDA`      | `OFF`       | Enable parallel computation using GPU (CUDA) |
 | `SCALUQ_USE_HIP`       | `OFF`       | `Experimental` Enable parallel computation using GPU (HIP) |
