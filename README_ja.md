@@ -91,7 +91,7 @@ CUDA を利用する場合は、使用する CUDA がサポートするホスト
 |`CMAKE_CXX_COMPILER`|-|See [CMake Document](https://cmake.org/cmake/help/latest/variable/CMAKE_LANG_COMPILER.html)|
 |`CMAKE_BUILD_TYPE`|-|See [CMake Document](https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html)|
 |`CMAKE_INSTALL_PREFIX`|-|See [CMake Document](https://cmake.org/cmake/help/latest/variable/CMAKE_INSTALL_PREFIX.html)|
-|`SCALUQ_COMPILE_JOBS`|-|Ninjaビルド時の最大同時コンパイル数を正整数で制限する（例: `SCALUQ_COMPILE_JOBS=2`）|
+|`SCALUQ_COMPILE_JOBS`|-|Ninjaビルド時の最大同時コンパイル数を正整数で制限する（未指定時は制限なし、例: `SCALUQ_COMPILE_JOBS=2`）|
 |`SCALUQ_USE_OMP`|`ON`|CPUでの並列処理にOpenMPを利用するか|
 |`SCALUQ_USE_CUDA`|`OFF`|GPU (CUDA)での並列処理を行うか|
 |`SCALUQ_CUDA_F32_FAST_REDUCTIONS`|`OFF`|CUDA の単一状態向け FP32 集約で FP32 の累積値を使う|
