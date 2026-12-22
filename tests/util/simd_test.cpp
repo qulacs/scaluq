@@ -213,12 +213,11 @@ struct TestRow {
     }
 };
 
-template <Precision P, std::uint64_t Mask, CoefKind... Kinds>
+template <Precision P, CoefKind... Kinds>
 auto dot_row(
     const Kokkos::Array<SimdPacket<P>, sizeof...(Kinds)>& values,
     const scaluq::internal::Coefficient<Kinds, typename SimdPacket<P>::Component>&... coefs) {
-    return scaluq::internal::MatrixDot<SimdPacket<P>>::template dot_row<0, Mask, Kinds...>(
-        values, TestRow{std::tie(coefs...)});
+    return scaluq::internal::dot_row<0, Kinds...>(values, TestRow{std::tie(coefs...)});
 }
 
 template <Precision P, CoefKind... Kinds>
@@ -226,7 +225,7 @@ void check_dot_row() {
     constexpr auto n = sizeof...(Kinds);
     []<std::size_t... I>(std::index_sequence<I...>) {
         const Kokkos::Array<SimdPacket<P>, n> values{load<P>(make_values<P>(2 * I + 1))...};
-        const auto result = dot_row<P, 0>(
+        const auto result = dot_row<P>(
             values, SimdPacket<P>::template coefficient<Kinds, 0>(make_complex<P>(I + 4))...);
         const std::array coefs{effective_coef<P, Kinds>(make_complex<P>(I + 4))...};
         Values<P> expected{};
@@ -306,8 +305,8 @@ void check_lane_selection() {
     }
     const auto v = load<P>(values);
     const auto one = Packet::template coefficient<One, 0>(Complex<P>(1));
-    expect_equal<P>(store<P>(dot_row<P, Mask>({v}, coef)), products);
-    expect_equal<P>(store<P>(dot_row<P, Mask>({v, load<P>(accumulators)}, coef, one)), sums);
+    expect_equal<P>(store<P>(dot_row<P>({v}, coef)), products);
+    expect_equal<P>(store<P>(dot_row<P>({v, load<P>(accumulators)}, coef, one)), sums);
 }
 
 TEST(SimdPacketTest, MultiplyByIPreservesBits) {
