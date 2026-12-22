@@ -22,11 +22,13 @@ TYPED_TEST_SUITE(Matrix8x8Test, TestTypes, NameGenerator);
 
 template <int Pattern>
 constexpr CoefKind matrix_kind(std::size_t index) {
+    constexpr std::array kinds{
+        CoefKind::General, CoefKind::Real, CoefKind::Imag, CoefKind::Zero, CoefKind::One};
     if constexpr (Pattern == 0) return CoefKind::General;
-    if constexpr (Pattern == 1) return static_cast<CoefKind>(((index / 8) ^ (index % 8)) % 5);
+    if constexpr (Pattern == 1) return kinds[((index / 8) ^ (index % 8)) % kinds.size()];
     // Includes a completely zero row and mixed kinds within each SIMD coefficient.
     if constexpr (Pattern == 2)
-        return index < 8 ? CoefKind::Zero : static_cast<CoefKind>((index / 8 * 3 + index % 8) % 5);
+        return index < 8 ? CoefKind::Zero : kinds[(index / 8 * 3 + index % 8) % kinds.size()];
     return CoefKind::Zero;
 }
 

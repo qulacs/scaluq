@@ -3,25 +3,23 @@
 #include "../util/complex_packet.hpp"
 
 namespace scaluq::internal {
-constexpr CoefKind common_coef_kind(CoefKind first, auto... rest) {
-    using enum CoefKind;
-    const std::array kinds{first, rest...};
-    bool zero = true, one = true, real = true, imag = true;
-    for (auto k : kinds) {
-        zero &= k == Zero;
-        one &= k == One;
-        real &= k == Real || k == Zero || k == One;
-        imag &= k == Imag || k == Zero;
-    }
-    return zero ? Zero : one ? One : real ? Real : imag ? Imag : General;
+struct ZeroTerm {};
+KOKKOS_FORCEINLINE_FUNCTION constexpr ZeroTerm operator+(ZeroTerm, ZeroTerm) { return {}; }
+template <Precision P>
+KOKKOS_FORCEINLINE_FUNCTION Complex<P> operator+(ZeroTerm, const Complex<P>& x) {
+    return x;
+}
+template <Precision P>
+KOKKOS_FORCEINLINE_FUNCTION Complex<P> operator+(const Complex<P>& x, ZeroTerm) {
+    return x;
 }
 
 template <Precision P, CoefKind Kind>
-KOKKOS_FORCEINLINE_FUNCTION Complex<P> scalar_product(const Coefficient<Kind, Float<P>>& c,
-                                                      const Complex<P>& v) {
+KOKKOS_FORCEINLINE_FUNCTION auto scalar_product(const Coefficient<Kind, Float<P>>& c,
+                                                const Complex<P>& v) {
     using enum CoefKind;
     if constexpr (Kind == Zero)
-        return {};
+        return ZeroTerm{};
     else if constexpr (Kind == One)
         return v;
     else if constexpr (Kind == Real)
@@ -36,38 +34,31 @@ KOKKOS_FORCEINLINE_FUNCTION Complex<P> scalar_product(const Coefficient<Kind, Fl
     }
 }
 
-// Preserve the pairwise rounding order and omit zero terms, including whole subtrees.
-template <std::size_t Begin, std::size_t Count, CoefKind... Kinds>
+// Preserve the pairwise rounding order; ZeroTerm omits zero terms and whole zero subtrees.
+template <std::size_t Begin, std::size_t Count>
 KOKKOS_FORCEINLINE_FUNCTION auto pairwise_sum(const auto& term) {
-    if constexpr (Count == 1) {
+    if constexpr (Count == 1)
         return term(std::integral_constant<std::size_t, Begin>{});
-    } else {
-        constexpr auto nonzero = [](std::size_t start) {
-            constexpr std::array kinds{Kinds...};
-            for (auto i = start; i < start + Count / 2; ++i)
-                if (kinds[i] != CoefKind::Zero) return true;
-            return false;
-        };
-        constexpr auto mid = Begin + Count / 2;
-        if constexpr (!nonzero(Begin)) return pairwise_sum<mid, Count / 2, Kinds...>(term);
-        if constexpr (!nonzero(mid)) return pairwise_sum<Begin, Count / 2, Kinds...>(term);
-        const auto lhs = pairwise_sum<Begin, Count / 2, Kinds...>(term);
-        const auto rhs = pairwise_sum<mid, Count / 2, Kinds...>(term);
-        return lhs + rhs;
-    }
+    else
+        return pairwise_sum<Begin, Count / 2>(term) +
+               pairwise_sum<Begin + Count / 2, Count / 2>(term);
 }
 
-template <std::size_t First, CoefKind... Kinds, Precision P, std::size_t N>
+template <std::size_t First, Precision P, std::size_t N>
 KOKKOS_FORCEINLINE_FUNCTION ScalarPacket<P> dot_row(const Kokkos::Array<ScalarPacket<P>, N>& values,
                                                     const auto& matrix) {
-    return ScalarPacket<P>(pairwise_sum<0, N, Kinds...>([&](auto index) {
+    const auto sum = pairwise_sum<0, N>([&](auto index) {
         constexpr auto I = decltype(index)::value;
         return scalar_product<P>(matrix.template get<First + I>(), values[I].value());
-    }));
+    });
+    if constexpr (std::is_same_v<std::remove_cv_t<decltype(sum)>, ZeroTerm>)
+        return ScalarPacket<P>({});
+    else
+        return ScalarPacket<P>(sum);
 }
 
 #ifdef SCALUQ_HAS_HOST_SIMD
-template <std::size_t First, CoefKind... Kinds, Precision P, std::size_t N>
+template <std::size_t First, Precision P, std::size_t N>
 HWY_INLINE SimdPacket<P> dot_row(const Kokkos::Array<SimdPacket<P>, N>& v, const auto& matrix) {
     auto step = [&]<std::size_t I>(auto& self, const auto& acc) {
         const auto next = acc.add(matrix.template get<First + I>(), v[I].native());
@@ -91,7 +82,7 @@ struct MatrixRows {
 
     template <std::size_t Step, std::size_t I>
     static constexpr auto kind = []<std::size_t... L>(std::index_sequence<L...>) {
-        return common_coef_kind(kinds[((I / N * Step) ^ L) * N + ((I % N) ^ L)]...);
+        return (kinds[((I / N * Step) ^ L) * N + ((I % N) ^ L)] | ...);
     }(std::make_index_sequence<Step>{});
 
     // Each lane XORs its target bits into both row and column.
@@ -106,6 +97,8 @@ struct MatrixRows {
         explicit Entry(const auto& m, std::index_sequence<L...>)
             : coef(Packet::template coefficient<Kind, LaneMask>(
                   m[(I / N * sizeof...(L)) ^ L][(I % N) ^ L]...)) {}
+
+        KOKKOS_FORCEINLINE_FUNCTION const auto& get() const { return coef; }
     };
 
     // Empty indexed bases keep zero and unit coefficients out of the device capture.
@@ -113,6 +106,11 @@ struct MatrixRows {
         requires(Kind == CoefKind::Zero || Kind == CoefKind::One)
     struct Entry<Packet, LaneMask, I, Kind> {
         explicit Entry(const auto&, auto) {}
+
+        KOKKOS_FORCEINLINE_FUNCTION static constexpr Coefficient<Kind, typename Packet::Component>
+        get() {
+            return {};
+        }
     };
 
     template <typename Packet, std::uint64_t LaneMask, std::size_t... I>
@@ -123,18 +121,12 @@ struct MatrixRows {
 
         template <std::size_t J>
         KOKKOS_FORCEINLINE_FUNCTION decltype(auto) get() const {
-            constexpr auto k = kind<step, J>;
-            if constexpr (k == CoefKind::Zero || k == CoefKind::One)
-                return Coefficient<k, typename Packet::Component>{};
-            else
-                return (Entry<Packet, LaneMask, J>::coef);
+            return Entry<Packet, LaneMask, J>::get();
         }
 
-        template <std::size_t Row, std::size_t... Col>
-        KOKKOS_FORCEINLINE_FUNCTION Packet dot(const Kokkos::Array<Packet, N>& values,
-                                               std::index_sequence<Col...>) const {
-            constexpr auto first = Row / step * N;
-            return dot_row<first, kind<step, first + Col>...>(values, *this);
+        template <std::size_t PacketRow>
+        KOKKOS_FORCEINLINE_FUNCTION Packet dot(const Kokkos::Array<Packet, N>& values) const {
+            return dot_row<PacketRow * N>(values, *this);
         }
     };
 

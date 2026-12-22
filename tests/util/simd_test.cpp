@@ -4,18 +4,16 @@
 
 namespace {
 using scaluq::internal::CoefKind;
-using scaluq::internal::common_coef_kind;
 
 using enum CoefKind;
-static_assert(common_coef_kind(Zero, Zero) == Zero);
-static_assert(common_coef_kind(One, One, One, One) == One);
-static_assert(common_coef_kind(Zero, One, Real, Zero) == Real);
-static_assert(common_coef_kind(Zero, Imag, Zero, Imag, Imag, Zero, Zero, Zero) == Imag);
-// clang-format off
-static_assert(common_coef_kind(Zero, Zero, Zero, Imag, Zero, Zero, Zero, Zero,
-                               Zero, Zero, Zero, Zero, Zero, Zero, Zero, One) == General);
-// clang-format on
-static_assert(common_coef_kind(General, Zero) == General);
+static_assert((Zero | Zero) == Zero);
+static_assert((One | One | One | One) == One);
+static_assert((Zero | One) == Real);
+static_assert((Zero | One | Real | Zero) == Real);
+static_assert((Zero | Imag | Zero | Imag) == Imag);
+static_assert((One | Imag) == General);
+static_assert((Real | Imag) == General);
+static_assert((General | Zero) == General);
 
 template <scaluq::Precision P>
 void check_scalar_packet() {
@@ -28,12 +26,18 @@ void check_scalar_packet() {
     const Kokkos::Array<Packet, 2> v{Packet::load_aligned(&x), Packet::load_aligned(&y)};
     const Kokkos::Array<Kokkos::Array<C, 2>, 2> m{{{C(1, 0), C(0, 0)}, {C(0, 2), C(-1, 0)}}};
     const auto rows = Rows::template prepare<Packet>(m);
-    rows.template dot<0>(v, std::make_index_sequence<2>{}).store_aligned(&x);
-    rows.template dot<1>(v, std::make_index_sequence<2>{}).store_aligned(&y);
+    rows.template dot<0>(v).store_aligned(&x);
+    rows.template dot<1>(v).store_aligned(&y);
     EXPECT_EQ(double(x.real()), 1);
     EXPECT_EQ(double(x.imag()), 4);
     EXPECT_EQ(double(y.real()), -10);
     EXPECT_EQ(double(y.imag()), 5);
+
+    const auto zeros = MatrixRows<2, Zero, Zero, Zero, Zero>::template prepare<Packet>(m);
+    C z(9, 9);
+    zeros.template dot<0>(v).store_aligned(&z);
+    EXPECT_EQ(double(z.real()), 0);
+    EXPECT_EQ(double(z.imag()), 0);
 }
 
 TEST(ScalarPacket, MixedCoefficients) {
@@ -217,7 +221,7 @@ template <Precision P, CoefKind... Kinds>
 auto dot_row(
     const Kokkos::Array<SimdPacket<P>, sizeof...(Kinds)>& values,
     const scaluq::internal::Coefficient<Kinds, typename SimdPacket<P>::Component>&... coefs) {
-    return scaluq::internal::dot_row<0, Kinds...>(values, TestRow{std::tie(coefs...)});
+    return scaluq::internal::dot_row<0>(values, TestRow{std::tie(coefs...)});
 }
 
 template <Precision P, CoefKind... Kinds>
@@ -365,8 +369,7 @@ TEST(SimdPacketTest, TwoPacketCancellation) {
         b.fill(C(0, scale));
         expected.fill(C(1, 1));
         const Kokkos::Array<Packet, 2> v{load<P>(a), load<P>(b)};
-        expect_equal<P>(store<P>(prepared.template dot<0>(v, std::index_sequence<0, 1>{})),
-                        expected);
+        expect_equal<P>(store<P>(prepared.template dot<0>(v)), expected);
     });
 }
 
@@ -385,8 +388,8 @@ TEST(SimdPacketTest, GeneralTwoPacketMatrix) {
             first[i] = matrix[0][0] * a[i] + matrix[0][1] * b[i];
             second[i] = matrix[1][0] * a[i] + matrix[1][1] * b[i];
         }
-        expect_equal<P>(store<P>(prepared.template dot<0>(v, std::index_sequence<0, 1>{})), first);
-        expect_equal<P>(store<P>(prepared.template dot<1>(v, std::index_sequence<0, 1>{})), second);
+        expect_equal<P>(store<P>(prepared.template dot<0>(v)), first);
+        expect_equal<P>(store<P>(prepared.template dot<1>(v)), second);
     });
 }
 
@@ -405,16 +408,15 @@ TEST(SimdPacketTest, PreparedMatrix) {
             first[i] = a[i] + matrix[0][1] * b[i];
             second[i] = matrix[1][0] * a[i];
         }
-        expect_equal<P>(store<P>(prepared.template dot<0>(v, std::index_sequence<0, 1>{})), first);
-        expect_equal<P>(store<P>(prepared.template dot<1>(v, std::index_sequence<0, 1>{})), second);
+        expect_equal<P>(store<P>(prepared.template dot<0>(v)), first);
+        expect_equal<P>(store<P>(prepared.template dot<1>(v)), second);
         if constexpr (Packet::complex_lanes >= 2) {
             const auto packed = Rows::template prepare<Packet, 1>(matrix);
             Values<P> expected;
             for (std::size_t i = 0; i < a.size(); ++i) {
                 expected[i] = (i & 1) ? matrix[1][0] * b[i] : first[i];
             }
-            expect_equal<P>(store<P>(packed.template dot<0>(v, std::index_sequence<0, 1>{})),
-                            expected);
+            expect_equal<P>(store<P>(packed.template dot<0>(v)), expected);
         }
     });
 }

@@ -183,7 +183,7 @@ void swap_gate(std::uint64_t target_mask,
     if constexpr (supports_host_simd<State>) {
         using Simd = SimdPacket<State::prec>;
         constexpr std::size_t complex_lanes = Simd::complex_lanes;
-        if ((target_mask & (complex_lanes - 1)) == 0 && can_use_gate_simd(control_mask, state)) {
+        if (can_use_gate_simd(skip_mask, state)) {
             Kokkos::parallel_for(
                 "swap_gate_simd",
                 Kokkos::RangePolicy<ExecSpace>(0, flat_span / complex_lanes),

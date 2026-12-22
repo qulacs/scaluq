@@ -47,9 +47,7 @@ struct FixedMatrixKernel {
             // step columns, paired with the lane-selected coefficients of one row.
             const Kokkos::Array<Packet, packets> input{Packet::load_aligned(ptrs[I])...};
             const auto& values = columns(input, std::make_index_sequence<n>{});
-            (prepared.template dot<I * step>(values, std::make_index_sequence<n>{})
-                 .store_aligned(ptrs[I]),
-             ...);
+            (prepared.template dot<I>(values).store_aligned(ptrs[I]), ...);
         }
 
         // Force-inlining lets GCC hoist coefficient shuffles out of large scalar loops.

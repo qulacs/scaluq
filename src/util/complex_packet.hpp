@@ -41,16 +41,16 @@ struct SimdTraits {
     static constexpr bool supported = false;
 };
 
-template <typename T>
-struct SimdTypes {
+template <>
+struct SimdTraits<Precision::F64> {
     static constexpr bool supported = true;
-    using Scalar = T;
+    using Scalar = double;
 };
-
 template <>
-struct SimdTraits<Precision::F64> : SimdTypes<double> {};
-template <>
-struct SimdTraits<Precision::F32> : SimdTypes<float> {};
+struct SimdTraits<Precision::F32> {
+    static constexpr bool supported = true;
+    using Scalar = float;
+};
 
 namespace simd_ops {
 
@@ -81,7 +81,19 @@ HWY_INLINE Simd<Scalar> negate_even_lanes(const Simd<Scalar>& value) {
 #endif
 
 namespace scaluq::internal {
-enum class CoefKind { General, Real, Imag, Zero, One };
+// Join-semilattice under `|`:
+// bit 0: may be zero / non-unit, bit 1: may have nonzero real part, bit 2: may have nonzero imag.
+enum class CoefKind : unsigned {
+    Zero = 0b001,
+    One = 0b010,
+    Real = 0b011,
+    Imag = 0b101,
+    General = 0b111,
+};
+
+constexpr CoefKind operator|(CoefKind a, CoefKind b) {
+    return static_cast<CoefKind>(static_cast<unsigned>(a) | static_cast<unsigned>(b));
+}
 
 template <CoefKind Kind, typename T>
 struct Coefficient {};
@@ -158,8 +170,6 @@ void dispatch_inlane_targets(std::uint64_t targets, const Fn& fn) {
 }
 
 // Declared in every pass so that uninstantiated SIMD kernels still parse in device code.
-template <Precision P>
-struct SimdTraits;
 template <Precision P>
 class SimdPacket;
 
