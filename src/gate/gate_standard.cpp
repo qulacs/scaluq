@@ -1500,7 +1500,7 @@ template <Precision Prec>
 std::string PermutationGateImpl<Prec>::to_string(const std::string& indent) const {
     std::ostringstream ss;
     ss << indent << "Gate Type: Permutation\n";
-    ss << indent << "Permutation: [";
+    ss << indent << "  Permutation: [";
     for (std::uint64_t i = 0; i < _dst.size(); ++i) {
         if (i > 0) ss << ", ";
         ss << _dst[i];
