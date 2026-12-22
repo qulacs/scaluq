@@ -321,8 +321,7 @@ public:
         left.store_aligned(b);
     }
 
-    // (re, im) -> (-im, re). Kept as a separate step so that the compiler can share it between all
-    // matrix rows that multiply the same vector.
+    // (re, im) -> (-im, re), preserving signed zero and NaN payloads.
     HWY_INLINE SimdPacket multiply_by_i() const {
         return SimdPacket(simd_ops::negate_even_lanes<Scalar>(hn::Reverse2(Tag{}, _data)));
     }
@@ -362,10 +361,6 @@ public:
             }();
             return SimdPacket(hn::BitCast(Tag{}, shuffled));
         }
-    }
-
-    friend SimdPacket operator+(const SimdPacket& lhs, const SimdPacket& rhs) {
-        return SimdPacket(hn::Add(lhs._data, rhs._data));
     }
 };
 

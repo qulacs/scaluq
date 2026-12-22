@@ -30,25 +30,6 @@ struct FixedMatrixKernel {
                     .template permute_complex_lanes_xor<deposit_bits(Cols, LaneMask)>()...};
     }
 
-    template <typename State, typename Prepared, std::size_t... I>
-    KOKKOS_FORCEINLINE_FUNCTION static void apply(const State& state,
-                                                  std::uint64_t base,
-                                                  const Offsets& offsets,
-                                                  const Prepared& prepared,
-                                                  std::index_sequence<I...>) {
-        // Resolve the batch stride once. Folding controls into the base saves an address add.
-        auto* first = &state.at_unsafe(base | offsets[0]);
-        const Kokkos::Array<Complex<State::prec>*, packets> ptrs{
-            (I == 0 ? first : first + offsets[I])...};
-        // Load all inputs before the first in-place store. Each packet supplies
-        // step columns, paired with the lane-selected coefficients of one row.
-        const Kokkos::Array<Packet, packets> input{Packet::load_aligned(ptrs[I])...};
-        const auto& values = columns(input, std::make_index_sequence<n>{});
-        (prepared.template dot<I * step>(values, std::make_index_sequence<n>{})
-             .store_aligned(ptrs[I]),
-         ...);
-    }
-
     template <typename State, typename Prepared>
     struct Apply {
         std::uint64_t skip_mask;
@@ -56,10 +37,25 @@ struct FixedMatrixKernel {
         Offsets offsets;
         Prepared prepared;
 
+        template <std::size_t... I>
+        KOKKOS_FORCEINLINE_FUNCTION void call(std::uint64_t base, std::index_sequence<I...>) const {
+            // Resolve the batch stride once. Folding controls into the base saves an address add.
+            auto* first = &state.at_unsafe(base | offsets[0]);
+            const Kokkos::Array<Complex<State::prec>*, packets> ptrs{
+                (I == 0 ? first : first + offsets[I])...};
+            // Load all inputs before the first in-place store. Each packet supplies
+            // step columns, paired with the lane-selected coefficients of one row.
+            const Kokkos::Array<Packet, packets> input{Packet::load_aligned(ptrs[I])...};
+            const auto& values = columns(input, std::make_index_sequence<n>{});
+            (prepared.template dot<I * step>(values, std::make_index_sequence<n>{})
+                 .store_aligned(ptrs[I]),
+             ...);
+        }
+
         // Force-inlining lets GCC hoist coefficient shuffles out of large scalar loops.
         KOKKOS_FORCEINLINE_FUNCTION void operator()(std::uint64_t g) const {
             const auto base = insert_zero_at_mask_positions(g * lanes, skip_mask);
-            apply(state, base, offsets, prepared, std::make_index_sequence<packets>{});
+            call(base, std::make_index_sequence<packets>{});
         }
     };
 

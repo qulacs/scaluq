@@ -256,9 +256,9 @@ TEST(SimdPacketTest, SwapAndAccumulate) {
         acc.fma(coef, load<P>(b));
         Values<P> expected;
         for (std::size_t i = 0; i < a.size(); ++i) {
-            expected[i] = c * a[i] + c * b[i] + a[i];
+            expected[i] = c * a[i] + c * b[i];
         }
-        expect_equal<P>(store<P>(acc.finish() + load<P>(a)), expected);
+        expect_equal<P>(store<P>(acc.finish()), expected);
     });
 }
 
