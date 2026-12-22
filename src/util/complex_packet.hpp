@@ -362,6 +362,10 @@ public:
             return SimdPacket(hn::BitCast(Tag{}, shuffled));
         }
     }
+
+    friend SimdPacket operator+(const SimdPacket& lhs, const SimdPacket& rhs) {
+        return SimdPacket(hn::Add(lhs._data, rhs._data));
+    }
 };
 
 #endif
