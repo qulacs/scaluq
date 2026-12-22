@@ -2,16 +2,14 @@
 #include <cmath>
 #include <limits>
 #include <scaluq/gate/gate_matrix.hpp>
+#include <scaluq/prec_space.hpp>
 
 #ifndef SCALUQ_STATIC_ANALYSIS
 #include <Eigen/LU>
 #endif
 
 #include "update_ops.hpp"
-#include "update_ops_matrix_1x1.hpp"
-#include "update_ops_matrix_2x2.hpp"
-#include "update_ops_matrix_4x4.hpp"
-#include "update_ops_matrix_8x8.hpp"
+#include "update_ops_matrix_fixed.hpp"
 
 namespace scaluq::internal {
 template <Precision Prec, ExecutionSpace Space>
@@ -165,28 +163,30 @@ std::string DenseMatrixGateImpl<Prec, Space>::to_string(const std::string& inden
         if constexpr (GateSpace == TargetSpace) {                                           \
             this->check_qubit_mask_within_bounds(*context.state_member);                    \
             if (std::holds_alternative<Complex<Prec>>(_matrix)) {                           \
-                zero_target_dense_matrix_gate(this->_control_mask,                          \
-                                              this->_control_value_mask,                    \
-                                              std::get<Complex<Prec>>(_matrix),             \
-                                              *context.state_member);                       \
+                fixed_dense_matrix_gate(                                                    \
+                    0,                                                                      \
+                    this->_control_mask,                                                    \
+                    this->_control_value_mask,                                              \
+                    FixedMatrix<Prec, 1>{{{{std::get<Complex<Prec>>(_matrix)}}}},           \
+                    *context.state_member);                                                 \
             } else if (std::holds_alternative<Matrix2x2<Prec>>(_matrix)) {                  \
-                one_target_dense_matrix_gate(this->_target_mask,                            \
-                                             this->_control_mask,                           \
-                                             this->_control_value_mask,                     \
-                                             std::get<Matrix2x2<Prec>>(_matrix),            \
-                                             *context.state_member);                        \
+                fixed_dense_matrix_gate(this->_target_mask,                                 \
+                                        this->_control_mask,                                \
+                                        this->_control_value_mask,                          \
+                                        std::get<Matrix2x2<Prec>>(_matrix),                 \
+                                        *context.state_member);                             \
             } else if (std::holds_alternative<Matrix4x4<Prec>>(_matrix)) {                  \
-                two_target_dense_matrix_gate(this->_target_mask,                            \
-                                             this->_control_mask,                           \
-                                             this->_control_value_mask,                     \
-                                             std::get<Matrix4x4<Prec>>(_matrix),            \
-                                             *context.state_member);                        \
+                fixed_dense_matrix_gate(this->_target_mask,                                 \
+                                        this->_control_mask,                                \
+                                        this->_control_value_mask,                          \
+                                        std::get<Matrix4x4<Prec>>(_matrix),                 \
+                                        *context.state_member);                             \
             } else if (std::holds_alternative<Matrix8x8<Prec>>(_matrix)) {                  \
-                three_target_dense_matrix_gate(this->_target_mask,                          \
-                                               this->_control_mask,                         \
-                                               this->_control_value_mask,                   \
-                                               std::get<Matrix8x8<Prec>>(_matrix),          \
-                                               *context.state_member);                      \
+                fixed_dense_matrix_gate(this->_target_mask,                                 \
+                                        this->_control_mask,                                \
+                                        this->_control_value_mask,                          \
+                                        std::get<Matrix8x8<Prec>>(_matrix),                 \
+                                        *context.state_member);                             \
             } else {                                                                        \
                 multi_dense_matrix_gate(this->_target_mask,                                 \
                                         this->_control_mask,                                \

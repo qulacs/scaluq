@@ -3,6 +3,7 @@
 #include <Kokkos_Core.hpp>
 #include <Kokkos_StdAlgorithms.hpp>
 #include <algorithm>  // For std::copy
+#include <bit>
 #include <iostream>
 #include <ranges>
 #include <stdexcept>

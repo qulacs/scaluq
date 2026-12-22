@@ -1,4 +1,3 @@
-#include <Kokkos_SIMD.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -13,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "../src/gate/update_ops.hpp"
+#include "../src/gate/update_ops_matrix_fixed.hpp"
 
 namespace {
 using Space = std::integral_constant<scaluq::ExecutionSpace, scaluq::ExecutionSpace::Default>;
@@ -262,6 +261,16 @@ void print_row(GateKind gate,
               << std::setw(11) << simd_diff << std::defaultfloat << " |\n";
 }
 
+// One when the gate kernels have no SIMD implementation for State.
+template <typename State>
+constexpr std::size_t gate_complex_lanes() {
+    if constexpr (scaluq::internal::supports_host_simd<State>) {
+        return scaluq::internal::SimdPacket<State::prec>::complex_lanes;
+    } else {
+        return 1;
+    }
+}
+
 template <scaluq::Precision Prec>
 void run_case(GateKind gate,
               const Case& bench_case,
@@ -274,19 +283,21 @@ void run_case(GateKind gate,
     const std::uint64_t control_mask = mask_from(bench_case.controls);
     const std::uint64_t control_value_mask =
         value_mask_from(bench_case.controls, bench_case.control_values);
-    constexpr std::size_t complex_lanes =
-        scaluq::internal::SimdComplex<Prec>::complex_lanes;
+    constexpr std::size_t complex_lanes = gate_complex_lanes<State>();
     const std::uint64_t inlane_mask = complex_lanes - 1;
-    const char* path = (target_mask & inlane_mask) != 0
-                           ? ((control_mask & inlane_mask) == 0 ? "in-lane" : "scalar")
-                           : ((control_mask & inlane_mask) == 0 ? "contiguous" : "scalar");
+    const char* path = "scalar";
+    if constexpr (scaluq::internal::supports_host_simd<State>) {
+        if (scaluq::internal::can_use_gate_simd(control_mask, initial)) {
+            path = (target_mask & inlane_mask) != 0 ? "in-lane" : "contiguous";
+        }
+    }
 
     State baseline_state = initial.copy();
     State simd_state = initial.copy();
 
     baseline_one_target_dense_matrix<Prec>(
         target_mask, control_mask, control_value_mask, internal_matrix, baseline_state);
-    scaluq::internal::one_target_dense_matrix_gate(
+    scaluq::internal::fixed_dense_matrix_gate(
         target_mask, control_mask, control_value_mask, internal_matrix, simd_state);
     Kokkos::fence();
 
@@ -304,7 +315,7 @@ void run_case(GateKind gate,
         iterations);
     auto simd_samples = measure(
         [&]() {
-            scaluq::internal::one_target_dense_matrix_gate(
+            scaluq::internal::fixed_dense_matrix_gate(
                 target_mask, control_mask, control_value_mask, internal_matrix, simd_state);
         },
         iterations);
@@ -347,12 +358,11 @@ void print_table_header() {
 
 template <scaluq::Precision Prec>
 void run_precision(std::uint64_t n_qubits, const std::vector<Case>& cases, const char* label) {
-    using Scalar = std::conditional_t<Prec == scaluq::Precision::F64, double, float>;
-    using Simd = Kokkos::Experimental::simd<Scalar>;
+    constexpr auto complex_lanes = gate_complex_lanes<scaluq::StateVector<Prec, Space::value>>();
     constexpr std::uint64_t seed = 314159;
 
     const auto initial = scaluq::StateVector<Prec, Space::value>::Haar_random_state(n_qubits, seed);
-    std::cout << "\nstate=StateVector precision=" << label << " simd_lanes=" << Simd::size()
+    std::cout << "\nstate=StateVector precision=" << label << " complex_lanes=" << complex_lanes
               << " n_qubits=" << n_qubits << " samples=" << measure_iterations << "\n";
     print_table_header();
     const std::vector<GateKind> gates =
