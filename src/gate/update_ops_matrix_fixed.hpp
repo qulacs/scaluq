@@ -49,6 +49,20 @@ struct FixedMatrixKernel {
          ...);
     }
 
+    template <typename State, typename Prepared>
+    struct Apply {
+        std::uint64_t skip_mask;
+        State state;
+        Offsets offsets;
+        Prepared prepared;
+
+        // Force-inlining lets GCC hoist coefficient shuffles out of large scalar loops.
+        KOKKOS_FORCEINLINE_FUNCTION void operator()(std::uint64_t g) const {
+            const auto base = insert_zero_at_mask_positions(g * lanes, skip_mask);
+            apply(state, base, offsets, prepared, std::make_index_sequence<packets>{});
+        }
+    };
+
     template <UpdatableStateVector State>
     static void run(std::uint64_t target_mask,
                     std::uint64_t control_mask,
@@ -65,13 +79,10 @@ struct FixedMatrixKernel {
                                : n == 2 ? "dense_matrix_gate_2x2"
                                : n == 4 ? "dense_matrix_gate_4x4"
                                         : "dense_matrix_gate_8x8";
-        Kokkos::parallel_for(
-            label,
-            Kokkos::RangePolicy<SpaceType<State::space>>(0, blocks),
-            KOKKOS_LAMBDA(std::uint64_t g) {
-                const auto base = insert_zero_at_mask_positions(g * lanes, skip_mask);
-                apply(state, base, offsets, prepared, std::make_index_sequence<packets>{});
-            });
+        Kokkos::parallel_for(label,
+                             Kokkos::RangePolicy<SpaceType<State::space>>(0, blocks),
+                             Apply<State, std::remove_cv_t<decltype(prepared)>>{
+                                 skip_mask, state, offsets, prepared});
     }
 };
 

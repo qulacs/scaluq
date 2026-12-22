@@ -69,25 +69,10 @@ struct MatrixDot<ScalarPacket<P>> {
     KOKKOS_FORCEINLINE_FUNCTION static Packet dot_row(const Kokkos::Array<Packet, N>& values,
                                                       const auto& matrix) {
         static_assert(LaneMask == 0);
-        // Split general 8x8 rows to vectorize adjacent real/imaginary pairs on GCC (1.19-1.32x
-        // faster on scalar AVX2), matching SimdPacket::Dot's accumulation order and trade-off.
-        if constexpr (N == 8 && (P == Precision::F64 || P == Precision::F32) &&
-                      ((Kinds == CoefKind::General) && ...)) {
-            const auto re = sum<0, N, Kinds...>([&](auto index) {
-                constexpr auto I = decltype(index)::value;
-                return matrix.template get<First + I>().real * values[I].value();
-            });
-            const auto im = sum<0, N, Kinds...>([&](auto index) {
-                constexpr auto I = decltype(index)::value;
-                return matrix.template get<First + I>().imag * values[I].value();
-            });
-            return Packet(Value(re.real() - im.imag(), re.imag() + im.real()));
-        } else {
-            return Packet(sum<0, N, Kinds...>([&](auto index) {
-                constexpr auto I = decltype(index)::value;
-                return product(matrix.template get<First + I>(), values[I].value());
-            }));
-        }
+        return Packet(sum<0, N, Kinds...>([&](auto index) {
+            constexpr auto I = decltype(index)::value;
+            return product(matrix.template get<First + I>(), values[I].value());
+        }));
     }
 };
 
@@ -107,29 +92,7 @@ struct MatrixDot<SimdPacket<P>> {
     }
     template <std::size_t First, std::uint64_t LaneMask, CoefKind... Kinds, std::size_t N>
     static HWY_INLINE Packet dot_row(const Kokkos::Array<Packet, N>& v, const auto& matrix) {
-        using enum CoefKind;
-        constexpr std::array kinds{Kinds...};
-        // Direct FMA preserves 1x1 rounding and shares both shuffles across the F32 rows.
-        if constexpr ((N == 1 || (N == 2 && P == Precision::F32 && LaneMask == 0)) &&
-                      ((Kinds == General) && ...)) {
-            const auto& a = matrix.template get<First>();
-            const auto first =
-                hn::MulAdd(a.imag, v[0].multiply_by_i().native(), hn::Mul(a.real, v[0].native()));
-            if constexpr (N == 1)
-                return Packet(first);
-            else {
-                const auto& b = matrix.template get<First + 1>();
-                return Packet(hn::MulAdd(b.imag,
-                                         v[1].multiply_by_i().native(),
-                                         hn::MulAdd(b.real, v[1].native(), first)));
-            }
-        } else if constexpr (N == 2 && kinds[0] == Zero && kinds[1] == Imag) {
-            // Swap before multiplying so Y can combine both lane permutations.
-            return Packet(
-                hn::Mul(matrix.template get<First + 1>().imag, v[1].multiply_by_i().native()));
-        } else {
-            return reduce<First, 0>(v, matrix, typename Packet::template Dot<false, false>{});
-        }
+        return reduce<First, 0>(v, matrix, typename Packet::template Dot<false, false>{});
     }
 };
 #endif

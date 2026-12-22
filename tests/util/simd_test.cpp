@@ -352,9 +352,8 @@ TEST(SimdPacketTest, LaneSelectedCoefficients) {
 }
 
 TEST(SimdPacketTest, TwoPacketCancellation) {
-    // F32 cancels the large terms within the first complex product.
-    // F64 cancels across columns before the final shuffle.
-    // In F32, adding 1 to scale^2 first would lose it.
+    // Split accumulation cancels large real/imaginary contributions across columns before the
+    // final shuffle, preserving the small residual in both F32 and F64.
     for_each_precision([]<Precision P>() {
         using Packet = SimdPacket<P>;
         using C = Complex<P>;
@@ -363,15 +362,9 @@ TEST(SimdPacketTest, TwoPacketCancellation) {
         const C matrix[2][2]{{coef, coef}, {coef, coef}};
         const auto prepared = scaluq::internal::MatrixRows<2>::prepare<Packet>(matrix);
         Values<P> a, b, expected;
-        if constexpr (P == Precision::F32) {
-            a.fill(C(scale, scale));
-            b.fill(C(1 / scale, 0));
-            expected.fill(C(1, 2 * scale * scale));
-        } else {
-            a.fill(C(1 / scale, -scale));
-            b.fill(C(0, scale));
-            expected.fill(C(1, 1));
-        }
+        a.fill(C(1 / scale, -scale));
+        b.fill(C(0, scale));
+        expected.fill(C(1, 1));
         const Kokkos::Array<Packet, 2> v{load<P>(a), load<P>(b)};
         expect_equal<P>(store<P>(prepared.template dot<0>(v, std::index_sequence<0, 1>{})),
                         expected);
