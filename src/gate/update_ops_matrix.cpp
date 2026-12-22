@@ -111,27 +111,6 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
         });
 }
 
-// Instantiate only the masks supported by the native vector width.
-template <std::uint64_t LaneTargets = 0, UpdatableStateVector State>
-void dispatch_dense_matrix_simd(std::uint64_t target_mask,
-                                std::uint64_t control_mask,
-                                std::uint64_t control_value_mask,
-                                const Matrix<State::prec, State::space>& matrix,
-                                State& state) {
-    constexpr auto lanes = SimdPacket<State::prec>::complex_lanes;
-    if ((target_mask & (lanes - 1)) == LaneTargets) {
-        // Lane selection increases register pressure. Use four broadcast rows
-        // and two middle1 rows; keep middle2/middle3 unblocked.
-        constexpr std::size_t row_block = LaneTargets == 0                  ? 4
-                                          : std::popcount(LaneTargets) == 1 ? 2
-                                                                            : 1;
-        multi_dense_matrix_gate_simd<LaneTargets, row_block>(
-            target_mask, control_mask, control_value_mask, matrix, state);
-    } else if constexpr (LaneTargets + 1 < lanes) {
-        dispatch_dense_matrix_simd<LaneTargets + 1>(
-            target_mask, control_mask, control_value_mask, matrix, state);
-    }
-}
 #endif
 
 template <UpdatableStateVector State>
@@ -209,8 +188,17 @@ void multi_dense_matrix_gate(std::uint64_t target_mask,
 #ifdef SCALUQ_HAS_HOST_SIMD
     if constexpr (supports_host_simd<State>) {
         if (can_use_gate_simd(control_mask, state)) {
-            dispatch_dense_matrix_simd(
-                target_mask, control_mask, control_value_mask, matrix, state);
+            constexpr auto lanes = SimdPacket<State::prec>::complex_lanes;
+            dispatch_inlane_targets<std::countr_zero(lanes), lanes>(
+                target_mask, [&]<std::uint64_t LaneTargets>() {
+                    // Lane selection increases register pressure. Use four broadcast rows
+                    // and two middle1 rows; keep middle2/middle3 unblocked.
+                    constexpr std::size_t row_block = LaneTargets == 0                  ? 4
+                                                      : std::popcount(LaneTargets) == 1 ? 2
+                                                                                        : 1;
+                    multi_dense_matrix_gate_simd<LaneTargets, row_block>(
+                        target_mask, control_mask, control_value_mask, matrix, state);
+                });
             return;
         }
     }

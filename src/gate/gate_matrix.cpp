@@ -162,38 +162,29 @@ std::string DenseMatrixGateImpl<Prec, Space>::to_string(const std::string& inden
         ContextClass<Prec, TargetSpace>& context) const {                                   \
         if constexpr (GateSpace == TargetSpace) {                                           \
             this->check_qubit_mask_within_bounds(*context.state_member);                    \
-            if (std::holds_alternative<Complex<Prec>>(_matrix)) {                           \
-                fixed_dense_matrix_gate(                                                    \
-                    0,                                                                      \
-                    this->_control_mask,                                                    \
-                    this->_control_value_mask,                                              \
-                    FixedMatrix<Prec, 1>{{{{std::get<Complex<Prec>>(_matrix)}}}},           \
-                    *context.state_member);                                                 \
-            } else if (std::holds_alternative<Matrix2x2<Prec>>(_matrix)) {                  \
-                fixed_dense_matrix_gate(this->_target_mask,                                 \
-                                        this->_control_mask,                                \
-                                        this->_control_value_mask,                          \
-                                        std::get<Matrix2x2<Prec>>(_matrix),                 \
-                                        *context.state_member);                             \
-            } else if (std::holds_alternative<Matrix4x4<Prec>>(_matrix)) {                  \
-                fixed_dense_matrix_gate(this->_target_mask,                                 \
-                                        this->_control_mask,                                \
-                                        this->_control_value_mask,                          \
-                                        std::get<Matrix4x4<Prec>>(_matrix),                 \
-                                        *context.state_member);                             \
-            } else if (std::holds_alternative<Matrix8x8<Prec>>(_matrix)) {                  \
-                fixed_dense_matrix_gate(this->_target_mask,                                 \
-                                        this->_control_mask,                                \
-                                        this->_control_value_mask,                          \
-                                        std::get<Matrix8x8<Prec>>(_matrix),                 \
-                                        *context.state_member);                             \
-            } else {                                                                        \
-                multi_dense_matrix_gate(this->_target_mask,                                 \
-                                        this->_control_mask,                                \
-                                        this->_control_value_mask,                          \
-                                        std::get<Matrix<Prec, GateSpace>>(_matrix),         \
-                                        *context.state_member);                             \
-            }                                                                               \
+            std::visit(                                                                     \
+                [&](const auto& mat) {                                                      \
+                    using M = std::remove_cvref_t<decltype(mat)>;                           \
+                    if constexpr (std::is_same_v<M, Complex<Prec>>)                         \
+                        fixed_dense_matrix_gate(0,                                          \
+                                                this->_control_mask,                        \
+                                                this->_control_value_mask,                  \
+                                                FixedMatrix<Prec, 1>{{{{mat}}}},            \
+                                                *context.state_member);                     \
+                    else if constexpr (std::is_same_v<M, Matrix<Prec, GateSpace>>)          \
+                        multi_dense_matrix_gate(this->_target_mask,                         \
+                                                this->_control_mask,                        \
+                                                this->_control_value_mask,                  \
+                                                mat,                                        \
+                                                *context.state_member);                     \
+                    else                                                                    \
+                        fixed_dense_matrix_gate(this->_target_mask,                         \
+                                                this->_control_mask,                        \
+                                                this->_control_value_mask,                  \
+                                                mat,                                        \
+                                                *context.state_member);                     \
+                },                                                                          \
+                _matrix);                                                                   \
         } else {                                                                            \
             throw std::runtime_error(                                                       \
                 "Error: DenseMatrixGateImpl::update_quantum_state(" #ContextClass           \
