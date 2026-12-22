@@ -1168,9 +1168,9 @@ ComplexMatrix U2GateImpl<Prec>::get_matrix() const {
 template <Precision Prec>
 std::string U2GateImpl<Prec>::to_string(const std::string& indent) const {
     std::ostringstream ss;
+    ss << indent << "Gate Type: U2\n";
     ss << indent << "  Phi: " << static_cast<double>(this->_phi) << "\n";
     ss << indent << "  Lambda: " << static_cast<double>(this->_lambda) << "\n";
-    ss << indent << "Gate Type: U2\n";
     ss << this->get_qubit_info_as_string(indent);
     return ss.str();
 }
