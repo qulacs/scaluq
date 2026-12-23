@@ -73,10 +73,12 @@ struct FixedMatrixKernel {
                                : n == 2 ? "dense_matrix_gate_2x2"
                                : n == 4 ? "dense_matrix_gate_4x4"
                                         : "dense_matrix_gate_8x8";
-        Kokkos::parallel_for(label,
-                             Kokkos::RangePolicy<SpaceType<State::space>>(0, blocks),
-                             Apply<State, std::remove_cv_t<decltype(prepared)>>{
-                                 skip_mask, state, offsets, prepared});
+        const auto active_bytes = blocks * packets * lanes * sizeof(Complex<State::prec>);
+        parallel_for<State::space>(label,
+                                   blocks,
+                                   active_bytes,
+                                   Apply<State, std::remove_cv_t<decltype(prepared)>>{
+                                       skip_mask, state, offsets, prepared});
     }
 };
 

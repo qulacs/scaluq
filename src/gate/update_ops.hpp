@@ -9,6 +9,7 @@
 #include <type_traits>
 
 #include "../util/complex_packet.hpp"
+#include "../util/parallel.hpp"
 
 namespace scaluq {
 namespace internal {

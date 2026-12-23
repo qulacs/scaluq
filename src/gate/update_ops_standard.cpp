@@ -170,42 +170,40 @@ bool apply_single_qubit_pauli_rotation(std::uint64_t control_mask,
     return true;
 }
 
+template <typename Packet, UpdatableStateVector State>
+void swap_gate_kernel(std::uint64_t target_mask,
+                      std::uint64_t skip_mask,
+                      std::uint64_t control_value_mask,
+                      State& state) {
+    constexpr std::size_t lanes = Packet::complex_lanes;
+    const std::uint64_t lower_target_mask = target_mask & -target_mask;
+    const std::uint64_t upper_target_mask = target_mask ^ lower_target_mask;
+    const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
+    const std::uint64_t active_bytes = 2 * flat_span * sizeof(Complex<State::prec>);
+    constexpr auto label = lanes > 1 ? "swap_gate_simd" : "swap_gate_scalar";
+    parallel_for<State::space>(
+        label, flat_span / lanes, active_bytes, KOKKOS_LAMBDA(std::uint64_t g) {
+            const std::uint64_t basis =
+                insert_zero_at_mask_positions(g * lanes, skip_mask) | control_value_mask;
+            Packet::swap_aligned(&state.at_unsafe(basis | lower_target_mask),
+                                 &state.at_unsafe(basis | upper_target_mask));
+        });
+}
+
 template <UpdatableStateVector State>
 void swap_gate(std::uint64_t target_mask,
                std::uint64_t control_mask,
                std::uint64_t control_value_mask,
                State& state) {
-    using ExecSpace = SpaceType<State::space>;
-    const std::uint64_t lower_target_mask = target_mask & -target_mask;
-    const std::uint64_t upper_target_mask = target_mask ^ lower_target_mask;
     const std::uint64_t skip_mask = target_mask | control_mask;
-    const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
     if constexpr (supports_host_simd<State>) {
-        using Simd = SimdPacket<State::prec>;
-        constexpr std::size_t complex_lanes = Simd::complex_lanes;
         if (can_use_gate_simd(skip_mask, state)) {
-            Kokkos::parallel_for(
-                "swap_gate_simd",
-                Kokkos::RangePolicy<ExecSpace>(0, flat_span / complex_lanes),
-                [=](std::uint64_t g) {
-                    const std::uint64_t basis =
-                        insert_zero_at_mask_positions(g * complex_lanes, skip_mask) |
-                        control_value_mask;
-                    Simd::swap_aligned(&state.at_unsafe(basis | lower_target_mask),
-                                       &state.at_unsafe(basis | upper_target_mask));
-                });
+            swap_gate_kernel<SimdPacket<State::prec>>(
+                target_mask, skip_mask, control_value_mask, state);
             return;
         }
     }
-    Kokkos::parallel_for(
-        "swap_gate_scalar",
-        Kokkos::RangePolicy<ExecSpace>(0, flat_span),
-        KOKKOS_LAMBDA(std::uint64_t g) {
-            const std::uint64_t basis =
-                insert_zero_at_mask_positions(g, skip_mask) | control_value_mask;
-            ScalarPacket<State::prec>::swap_aligned(&state.at_unsafe(basis | lower_target_mask),
-                                                    &state.at_unsafe(basis | upper_target_mask));
-        });
+    swap_gate_kernel<ScalarPacket<State::prec>>(target_mask, skip_mask, control_value_mask, state);
 }
 
 template <UpdatableStateVector State>

@@ -136,6 +136,23 @@ cx01.update_quantum_state(state)
 print(state.get_amplitudes()) # [(0.7071067811865476+0j), 0j, 0j, (0.7071067811865476+0j)]
 ```
 
+### CPU parallelization threshold
+
+When running on CPU with OpenMP enabled (`space='host'`, or `space='default'` in CPU builds), multithreading overhead can outweigh the computation itself on small states. To avoid this overhead, Scaluq automatically runs a gate on a single thread when the amplitude data it reads and writes is smaller than `32768` bytes (32 KiB) by default. This applies to standard gates (such as `X`, `H`, `RX`, `CX`, `Swap`, `Ecr`, and `Permutation`) and `DenseMatrix` gates with up to 3 target qubits on {class}`scaluq.StateVector` and {class}`scaluq.StateVectorBatched`.
+
+You rarely need to change this setting, but you can inspect or adjust it at runtime for tuning or benchmarking with {func}`scaluq.get_host_parallel_threshold_bytes` and {func}`scaluq.set_host_parallel_threshold_bytes`:
+
+```py
+import scaluq
+
+default_threshold = scaluq.get_host_parallel_threshold_bytes()  # 32768 (32 KiB)
+scaluq.set_host_parallel_threshold_bytes(0)            # disable the data-size threshold
+scaluq.set_host_parallel_threshold_bytes(2**64 - 1)    # always run affected gates on a single thread
+scaluq.set_host_parallel_threshold_bytes(default_threshold)
+```
+
+To run all operations sequentially on CPU, create the state with `space='host_serial'` instead (see {func}`scaluq.set_host_parallel_threshold_bytes` for affected operations and details).
+
 ## Merge two Gates
 You can merge two Gates by {func}`merge_gate <scaluq.merge_gate>`.
 The type of result gate is flexible.
