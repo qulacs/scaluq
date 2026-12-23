@@ -69,7 +69,7 @@ trans_amp = op.get_transition_amplitude(target_state, state)
 print(f"Transition amplitude: {trans_amp}") # e.g., (0.2589420813971237+0.355705558096908j)
 ```
 
-`PauliOperator.apply_to_state` also accepts a `StateVectorBatched` and applies
+{func}`apply_to_state <PauliOperator.apply_to_state>` also accepts a {class}`scaluq.StateVectorBatched` and applies
 the same Pauli string and its coefficient independently to each state. It
 raises an error if the Pauli string references a qubit outside the states.
 
@@ -81,22 +81,20 @@ pauli.apply_to_state(states)
 
 ### Applying Pauli sums
 
-`pauli.apply_add(input, output, coef)` adds `coef * P * input` to `output`,
+{func}`apply_add(input, output, coef) <scaluq.PauliOperator.apply_add>` adds `coef * P * input` to `output`,
 including the coefficient stored in `pauli`. `input` and `output` must not
 overlap; passing the same state vector as both is undefined behavior.
 
 ### Grouped Pauli sums
 
-`GroupedPauliOperator(n_qubits, terms, cache_budget=0)` takes a snapshot of a
+{class}`GroupedPauliOperator(n_qubits, terms, cache_budget=0) <scaluq.GroupedPauliOperator>` takes a snapshot of a
 list of `PauliOperator`s and groups terms with the same X/Y bit-flip mask.
-`apply_add(input, output, coef=1)` **adds** `coef * H * input` to
+{func}`apply_add(input, output, coef=1) <scaluq.GroupedPauliOperator.apply_add>` **adds** `coef * H * input` to
 `output`. `input` and `output` must not overlap; passing the same state vector
 as both is undefined behavior. The class also provides
-`get_expectation_value(state)` and `get_transition_amplitude(bra, ket)`, both
+{func}`get_expectation_value(state) <scaluq.GroupedPauliOperator.get_expectation_value>` and {func}`get_transition_amplitude(bra, ket) <scaluq.GroupedPauliOperator.get_transition_amplitude>`, both
 of which retain complex coefficients.
 
-The cache budget is in bytes and covers the diagonal weight arrays, excluding
-term metadata. If all arrays fit, construction takes O(L 2^n) work and each
-application or transition takes O(G 2^n), for L terms and G groups. Otherwise,
-the class streams the terms, taking O(L 2^n) work per call. The default budget
-is zero. `n_groups()` and `is_cached()` expose the selected representation.
+The cache budget is in bytes and covers the diagonal weight arrays, excluding term metadata.
+If all arrays fit, construction takes O(L $2^n$) work and each application or transition takes O(G $2^n$), for L terms and G groups. Otherwise, the class streams the terms, taking O(L $2^n$) work per call. The default budget is zero.
+{func}`n_groups <scaluq.GroupedPauliOperator.n_groups>` and {func}`is_cached <scaluq.GroupedPauliOperator.is_cached>` expose the selected representation.

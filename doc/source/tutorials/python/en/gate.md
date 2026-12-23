@@ -90,7 +90,7 @@ Gate Type: Sdag
 ## Downcast to GateType-specific function
 To get GateType-specific properties, downcast to specific class is required.
 
-Scaluq Gate is implemented by tag-based polymorphism. Each Gate has detailed type as enum {class}`scaluq.GateType`. You can get type of Gate by {func}`get_type <scaluq.Gate.gate_type>`.
+Scaluq Gate is implemented by tag-based polymorphism. Each Gate has detailed type as enum {class}`scaluq.GateType`. You can get type of Gate by {func}`gate_type <scaluq.Gate.gate_type>`.
 
 There is a specific Gate class for each type. You can use functions of these specific types by downcast.
 

@@ -58,6 +58,7 @@ print(state.get_amplitudes())
 
 ## Get properties of Circuit
 You can get some properties of `Circuit`.
+
 ```py
 from scaluq import Circuit
 from scaluq.gate import H, X
