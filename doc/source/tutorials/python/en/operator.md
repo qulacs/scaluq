@@ -87,14 +87,10 @@ overlap; passing the same state vector as both is undefined behavior.
 
 ### Grouped Pauli sums
 
-{class}`GroupedPauliOperator(n_qubits, terms, cache_budget=0) <scaluq.GroupedPauliOperator>` takes a snapshot of a
-list of `PauliOperator`s and groups terms with the same X/Y bit-flip mask.
-{func}`apply_add(input, output, coef=1) <scaluq.GroupedPauliOperator.apply_add>` **adds** `coef * H * input` to
-`output`. `input` and `output` must not overlap; passing the same state vector
-as both is undefined behavior. The class also provides
-{func}`get_expectation_value(state) <scaluq.GroupedPauliOperator.get_expectation_value>` and {func}`get_transition_amplitude(bra, ket) <scaluq.GroupedPauliOperator.get_transition_amplitude>`, both
-of which retain complex coefficients.
+{class}`GroupedPauliOperator(n_qubits, terms, cache_budget=0) <scaluq.GroupedPauliOperator>` takes a snapshot of a list of `PauliOperator`s and groups terms with the same X/Y bit-flip mask.
+{func}`apply_add(input, output, coef=1) <scaluq.GroupedPauliOperator.apply_add>` adds `coef * H * input` to `output`. `input` and `output` must not overlap; passing the same state vector as both is undefined behavior. 
+The class also provides {func}`get_expectation_value(state) <scaluq.GroupedPauliOperator.get_expectation_value>` and {func}`get_transition_amplitude(bra, ket) <scaluq.GroupedPauliOperator.get_transition_amplitude>`, both of which retain complex coefficients.
 
 The cache budget is in bytes and covers the diagonal weight arrays, excluding term metadata.
-If all arrays fit, construction takes O(L $2^n$) work and each application or transition takes O(G $2^n$), for L terms and G groups. Otherwise, the class streams the terms, taking O(L $2^n$) work per call. The default budget is zero.
+If all arrays fit, construction takes $O(L 2^n)$ work and each application or transition takes $O(G 2^n)$, for $L$ terms and $G$ groups. Otherwise, the class streams the terms, taking $O(L 2^n)$ work per call. The default budget is zero.
 {func}`n_groups <scaluq.GroupedPauliOperator.n_groups>` and {func}`is_cached <scaluq.GroupedPauliOperator.is_cached>` expose the selected representation.

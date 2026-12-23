@@ -201,19 +201,19 @@ marginal probability of [1, UNMEASURED]: 0.7499999999999999
 
 {func}`get_amplitudes(start, count) <scaluq.StateVector.get_amplitudes>` は状態の次元の連続した範囲から振幅を取得します。
 
-{func}`extract_substate(fixed_qubits, values) <scaluq.StateVector.extract_substate>` はリストアップされた量子ビットを0または1に固定し、量子ビットの元の昇順インデックスを保ったままサブ状態を返します。結果を正規化されません。
+{func}`extract_substate(fixed_qubits, values) <scaluq.StateVector.extract_substate>` はリストアップされた量子ビットを0または1に固定し、量子ビットの元の昇順インデックスを保ったままサブ状態を返します。返されるサブ状態は正規化されていません。
 
 対照的に、 {func}`embed_substate(small, target_qubits) <scaluq.StateVector.embed_substate>` は `small` 状態を指定された量子ビットに埋め込み、状態を置き換えます。`target_qubits` のj番目の要素は、 `small` の第`j`量子ビットに対応する配置先の量子ビットを表します。それ以外の量子ビットはすべて $\ket{0}$ 状態になります。
 
 ### バッチ実行での重み付き演算子
 
-{class}`scaluq.StateVectorBatched` では {func}`get_linear_combination(coefs) <scaluq.StateVectorBatched.get_linear_combination>` は正規化はされていない、新たな `sum_b coefs[b] * states[b]` 状態を返します。空のバッチ状態ベクトルはこの時同じ量子ビットの零状態を返します。
+{class}`scaluq.StateVectorBatched` の {func}`get_linear_combination(coefs) <scaluq.StateVectorBatched.get_linear_combination>` は正規化はされていない、新たな `sum_b coefs[b] * states[b]` 状態を返します。空のバッチ状態ベクトルは同じ量子ビット数をもつ零状態を返します。
 
 {func}`multiply_coef(coefs) <scaluq.StateVectorBatched.multiply_coef>` はそれぞれのバッチIDの状態に対して対応する係数をかけます。 
 {func}`add_state_vector_with_coef(coefs, other) <scaluq.StateVectorBatched.add_state_vector_with_coef>` では `other` に係数がかけられたものが状態に足されます。
 係数の数はバッチサイズに、バッチ状態は共に次元が一致していなければなりません。
 
-{func}`inner_product(bra, ket) <scaluq.StateVectorBatched.inner_product>` はバッチIDごとに`bra` は共役として内積が計算され、それを返します。
+{func}`inner_product(bra, ket) <scaluq.StateVectorBatched.inner_product>` はバッチIDごとに`bra` は共役として内積が計算され、それらを返します。
 バッチ状態は精度、実行空間、バッチサイズ、量子ビット数の全てが共に同じでなければなりません。それぞれの内積はその状態の精度で計算され、倍精度で集約されます。
 
 ### 対角演算子を作用させる
