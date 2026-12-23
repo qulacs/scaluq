@@ -203,7 +203,7 @@ marginal probability of [1, UNMEASURED]: 0.7499999999999999
 
 {func}`extract_substate(fixed_qubits, values) <scaluq.StateVector.extract_substate>` はリストアップされた量子ビットを0または1に固定し、量子ビットの元の昇順インデックスを保ったままサブ状態を返します。結果を正規化されません。
 
-対照的に、 {func}`embed_substate(small, target_qubits) <scaluq.StateVector.embed_substate>` は `small` 状態を指定された量子ビットに埋め込み、状態を置き換えます。`target_qubits` のj番目の要素は、 `small` の第`j`量子ビットに対応する配置先の量子ビットを表します。それ以外の量子ビットはすべて $\ket{1}$ 状態になります。
+対照的に、 {func}`embed_substate(small, target_qubits) <scaluq.StateVector.embed_substate>` は `small` 状態を指定された量子ビットに埋め込み、状態を置き換えます。`target_qubits` のj番目の要素は、 `small` の第`j`量子ビットに対応する配置先の量子ビットを表します。それ以外の量子ビットはすべて $\ket{0}$ 状態になります。
 
 ### バッチ実行での重み付き演算子
 
@@ -214,7 +214,7 @@ marginal probability of [1, UNMEASURED]: 0.7499999999999999
 係数の数はバッチサイズに、バッチ状態は共に次元が一致していなければなりません。
 
 {func}`inner_product(bra, ket) <scaluq.StateVectorBatched.inner_product>` はバッチIDごとに`bra` は共役として内積が計算され、それを返します。
-バッチ状態は精度、実行空間、バッチサイズ、量子ビット数の全てが共に同じでなければなりません。それぞれの内積はその状態の精度で計算され、単精度で集約されます。
+バッチ状態は精度、実行空間、バッチサイズ、量子ビット数の全てが共に同じでなければなりません。それぞれの内積はその状態の精度で計算され、倍精度で集約されます。
 
 ### 対角演算子を作用させる
 
