@@ -82,13 +82,13 @@ Check precision with {func}`precision_available <scaluq.precision_available>` or
 Check execution space with {func}`get_default_execution_space <scaluq.get_default_execution_space>` or {func}`get_available_execution_spaces <scaluq.get_available_execution_spaces>`.
 
 ```{note}
-If get `cuda`, `hip`, `sycl` and `host` as default execution space, they can't use as keyword argument.
-You can use `default` as keyword argument to specify `get_default_execution_space` result.
+The value returned by `get_default_execution_space` (`'cuda'`, `'hip'`, `'sycl'`, or `'host'`) cannot be passed directly to the `space` keyword argument.
+Use `'default'` to specify the execution space returned by `get_default_execution_space`.
 
-If available execution spaces are only `host_serial` and `host`, must use `default` as keyword argument instead `host`.
+If the available execution spaces are only `'host_serial'` and `'host'`, `'host'` is the default execution space, so you must pass `'default'` instead of `'host'` to `space`.
 
-If available execution spaces are `host_serial`, `host` and one of `cuda`, `hip` or `sycl`, as mentioned above, must use `default` as keyword argument.
-In this case, `host` is able to use as keyword argument.
+If the available execution spaces are `'host_serial'`, `'host'`, and one of `'cuda'`, `'hip'`, or `'sycl'`, you must pass `'default'` for `'cuda'`, `'hip'`, or `'sycl'`, as mentioned above.
+In this case, `'host'` can be passed directly to `space`.
 ```
 
 

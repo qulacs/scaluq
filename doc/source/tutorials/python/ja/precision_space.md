@@ -1,4 +1,4 @@
-# 精度と実行空間
+# 精度と実行スペース
 
 ## 精度
 Scaluqでは、計算に使用する浮動小数点数のサイズとして`f16` `f32` `f64` `bf16`が選択できます。
@@ -18,7 +18,7 @@ Scaluqでは、計算に使用する浮動小数点数のサイズとして`f16`
 これらのオプションについては精度の検証を行っていません。
 ```
 
-## 実行空間
+## 実行スペース
 
 実行スペースは、計算を CPU と GPU のどちらで実行するかを決めます。
 
@@ -30,7 +30,7 @@ Scaluqでは、計算に使用する浮動小数点数のサイズとして`f16`
 |`host`|`ExecutionSpace::Host`|`'host'`|常に CPU で実行|
 |`host_serial`|`ExecutionSpace::HostSerial`|`'host_serial'`|常に CPU で逐次実行|
 
-## 精度と実行空間を指定する
+## 精度と実行スペースを指定する
 
 同じ精度、実行スペースのオブジェクト同士でしか演算を行うことができません。
 例えば32bit用に作成したゲートでは64bitの`Circuit`にゲートの追加を行うことができません。
@@ -50,7 +50,7 @@ TypeError: add_gate(): incompatible function arguments. The following argument t
 Invoked with types: scaluq.scaluq_core.default.f64.Circuit, scaluq.scaluq_core.default.f32.Gate
 ```
 
-精度と実行空間を調整する際は、それらを慎重に確認してください。
+精度と実行スペースを調整する際は、それらを慎重に確認してください。
 
 ```python
 from scaluq import StateVector, Circuit, PauliOperator, Operator
@@ -74,21 +74,21 @@ observable = Operator(terms, precision=prec, space=space)
 value = observable.get_expectation_value(state)
 ```
 
-## 利用可能な精度と実行空間を確認する
+## 利用可能な精度と実行スペースを確認する
 
 デフォルトでは`f32`と`f64`、`default`と`host_serial`が有効です。
 
 {func}`precision_available <scaluq.precision_available>` か {func}`get_available_precisions <scaluq.get_available_precisions>` によって精度を確認できます。
 
-{func}`get_default_execution_space <scaluq.get_default_execution_space>` か {func}`get_available_execution_spaces <scaluq.get_available_execution_spaces>`  によって実行空間を確認できます。
+{func}`get_default_execution_space <scaluq.get_default_execution_space>` か {func}`get_available_execution_spaces <scaluq.get_available_execution_spaces>`  によって実行スペースを確認できます。
 
 ```{note}
-`cuda`、`hip`、`sycl`、`host` をデフォルトの実行空間として確認された場合それらはキーワード引数として使うことはできません。
+`cuda`、`hip`、`sycl`、`host` をデフォルトの実行スペースとして確認された場合それらはキーワード引数として使うことはできません。
 `get_default_execution_space` の結果をキーワード引数として指定するには `default` を使います。
 
-利用可能な実行空間が`host_serial`と`host`のみである場合、`host`は`default`として扱われるためキーワード引数としては`default`を渡す必要があります。
+利用可能な実行スペースが`host_serial`と`host`のみである場合、`host`は`default`として扱われるためキーワード引数としては`default`を渡す必要があります。
 
-利用可能な実行空間が`host_serial`と`host`に加えて、`cuda`、`hip`、`sycl`のいずれかである場合、`cuda`、`hip`、`sycl`は先述の通り`default`として指定する必要があります。
+利用可能な実行スペースが`host_serial`と`host`に加えて、`cuda`、`hip`、`sycl`のいずれかである場合、`cuda`、`hip`、`sycl`は先述の通り`default`として指定する必要があります。
 この際、`host`はキーワード引数としてそのまま指定することが可能です。
 ```
 
