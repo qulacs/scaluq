@@ -1,5 +1,6 @@
 #include <bit>
 #include <scaluq/gate/gate_standard.hpp>
+#include <scaluq/prec_space.hpp>
 
 #include "update_ops.hpp"
 #include "update_ops_matrix_1x1.hpp"

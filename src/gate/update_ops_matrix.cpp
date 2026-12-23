@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <scaluq/prec_space.hpp>
 #include <utility>
 
 #include "update_ops.hpp"

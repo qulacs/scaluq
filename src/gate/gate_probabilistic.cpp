@@ -1,4 +1,5 @@
 #include <scaluq/gate/gate_probabilistic.hpp>
+#include <scaluq/prec_space.hpp>
 
 #include "dm_mixture.hpp"
 #include "update_ops.hpp"

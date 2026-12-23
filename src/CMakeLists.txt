@@ -10,14 +10,17 @@ foreach(LIBRARY IN LISTS SCALUQ_LIBRARIES)
             ${CMAKE_CURRENT_SOURCE_DIR}/analysis_stubs)
     endif()
     if(${LIBRARY} STREQUAL scaluq_base)
+        if(NOT SCALUQ_STATIC_ANALYSIS)
+            target_precompile_headers(scaluq_base PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/scaluq_pch.hpp")
+        endif()
         target_sources(${LIBRARY} PRIVATE
             base/kokkos.cpp
             base/util/utility.cpp
         )
     else()
         if(NOT SCALUQ_STATIC_ANALYSIS)
-            target_precompile_headers(${LIBRARY} PRIVATE
-                "${CMAKE_CURRENT_SOURCE_DIR}/scaluq_pch.hpp")
+            target_precompile_headers(${LIBRARY} REUSE_FROM scaluq_base)
         endif()
         target_link_libraries(${LIBRARY} PRIVATE scaluq_base)
         target_sources(${LIBRARY} PRIVATE

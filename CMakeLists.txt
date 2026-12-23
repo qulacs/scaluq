@@ -282,6 +282,7 @@ foreach(space_idx RANGE 0 ${space_max_idx})
 endforeach()
 
 foreach(LIBRARY IN LISTS SCALUQ_LIBRARIES)
+    target_compile_definitions(${LIBRARY} PRIVATE ${SCALUQ_PRECISION_DEFINITIONS})
     set_property(TARGET ${LIBRARY} PROPERTY POSITION_INDEPENDENT_CODE ON)
 endforeach()
 
