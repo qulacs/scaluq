@@ -142,6 +142,23 @@ cx01.update_quantum_state(state)
 print(state.get_amplitudes()) # [(0.7071067811865476+0j), 0j, 0j, (0.7071067811865476+0j)]
 ```
 
+### CPU 並列実行の閾値
+
+CPU で OpenMP 並列実行を行う場合（`space='host'`、または CPU ビルド時の `space='default'`）、量子ビット数が少ない状態ではスレッド起動のオーバーヘッドが計算時間を上回ることがあります。そのため Scaluq では、ゲートが実際に読み書きする振幅データのサイズが閾値（既定値: `32768` バイト = 32 KiB）未満のとき、自動的にシングルスレッドで実行します。この仕組みは、{class}`scaluq.StateVector` および {class}`scaluq.StateVectorBatched` に対する基本ゲート（`X`, `H`, `RX`, `CX`, `Swap`, `Ecr`, `Permutation` など）と、ターゲットが 3 量子ビット以下の `DenseMatrix` ゲートに適用されます。
+
+通常は変更する必要はありませんが、実行環境に合わせたチューニングやベンチマークを行う場合は、{func}`scaluq.get_host_parallel_threshold_bytes` と {func}`scaluq.set_host_parallel_threshold_bytes` で閾値を取得・変更できます。
+
+```py
+import scaluq
+
+default_threshold = scaluq.get_host_parallel_threshold_bytes()  # 32768 (32 KiB)
+scaluq.set_host_parallel_threshold_bytes(0)            # データサイズによる制限を無効化
+scaluq.set_host_parallel_threshold_bytes(2**64 - 1)    # 対象ゲートを常にシングルスレッドで実行
+scaluq.set_host_parallel_threshold_bytes(default_threshold)
+```
+
+シミュレーション全体を CPU 上で常に逐次実行したい場合は、この閾値ではなく状態の作成時に `space='host_serial'` を指定してください（対象演算や詳細な挙動は {func}`scaluq.set_host_parallel_threshold_bytes` を参照してください）。
+
 ## 2つのゲートを統合する
 
 2つのゲートを{func}`merge_gate <scaluq.merge_gate>`によって統合可能です。
