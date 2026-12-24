@@ -103,7 +103,9 @@ template <Precision Prec, ExecutionSpace Space>
 DensityMatrix<Prec, Space> DensityMatrix<Prec, Space>::copy() const {
     auto new_state = DensityMatrix<Prec, Space>::uninitialized_state(this->_n_qubits);
     new_state._is_hermitian = this->_is_hermitian;
-    Kokkos::deep_copy(new_state._raw, this->_raw);
+    const ExecutionSpaceType exec{};
+    Kokkos::deep_copy(exec, new_state._raw, this->_raw);
+    exec.fence();
     return new_state;
 }
 template <Precision Prec, ExecutionSpace Space>
@@ -168,7 +170,9 @@ void DensityMatrix<Prec, Space>::load(const DensityMatrix& other) {
             "density matrix size.");
     }
     this->_is_hermitian = other._is_hermitian;
-    Kokkos::deep_copy(this->_raw, other._raw);
+    const ExecutionSpaceType exec{};
+    Kokkos::deep_copy(exec, this->_raw, other._raw);
+    exec.fence();
 }
 
 template <Precision Prec, ExecutionSpace Space>

@@ -186,7 +186,7 @@ wrapped_host_view(const std::vector<T>& vec) {
 
 // Copy a host vector to an existing one-dimensional view, converting elements if needed.
 template <typename Source, typename Value, class... Properties>
-    requires (!std::is_const_v<Value> && !std::is_pointer_v<Value> && !std::is_array_v<Value>)
+    requires(!std::is_const_v<Value> && !std::is_pointer_v<Value> && !std::is_array_v<Value>)
 void convert_vector_to_view(const std::vector<Source>& source,
                             const Kokkos::View<Value*, Properties...>& destination) {
     const auto count = source.size();
@@ -195,33 +195,24 @@ void convert_vector_to_view(const std::vector<Source>& source,
     }
 
     using ViewType = Kokkos::View<Value*, Properties...>;
-    constexpr bool is_host_view =
-        std::is_same_v<typename ViewType::memory_space, Kokkos::HostSpace>;
-    // Write host views on their own execution space: HostSerial stays single-threaded, and OpenMP
-    // first-touches the pages with the same static partition as flat state-vector kernels.
-    using HostExec = std::conditional_t<is_host_view,
-                                        typename ViewType::execution_space,
-                                        Kokkos::DefaultHostExecutionSpace>;
-
-    if constexpr (!std::is_same_v<Source, Value>) {
-        const HostExec exec;
+    const typename ViewType::execution_space exec{};
+    if constexpr (std::is_same_v<Source, Value>) {
+        Kokkos::deep_copy(exec, destination, wrapped_host_view(source));
+    } else {
         const auto host_view = Kokkos::create_mirror_view(
             Kokkos::WithoutInitializing, Kokkos::HostSpace{}, destination);
+        // For host destinations the mirror aliases the original view, preserving HostSerial.
+        using HostExec = typename decltype(host_view)::execution_space;
+        const HostExec host_exec{};
         Kokkos::parallel_for("convert_host_vector",
-                             Kokkos::RangePolicy<HostExec>(exec, 0, count),
+                             Kokkos::RangePolicy<HostExec>(host_exec, 0, count),
                              [host_view, values = source.data()](std::size_t i) {
                                  host_view(i) = static_cast<Value>(values[i]);
                              });
-        exec.fence();  // The caller may release source after returning.
-        if constexpr (!is_host_view) Kokkos::deep_copy(destination, host_view);
-    } else if constexpr (is_host_view) {
-        // Two-argument deep_copy would run large copies on OpenMP even for HostSerial views.
-        const HostExec exec;
-        Kokkos::deep_copy(exec, destination, wrapped_host_view(source));
-        exec.fence();
-    } else {
-        Kokkos::deep_copy(destination, wrapped_host_view(source));
+        host_exec.fence();  // The caller may release source after returning.
+        Kokkos::deep_copy(exec, destination, host_view);
     }
+    exec.fence();
 }
 
 // Host std::vector を Device Kokkos::View に変換する関数

@@ -181,8 +181,10 @@ StateVectorBatched<Prec, Space> StateVectorBatched<Prec, Space>::uninitialized_s
 template <Precision Prec, ExecutionSpace Space>
 std::vector<std::vector<StdComplex>> StateVectorBatched<Prec, Space>::get_amplitudes() const {
     Kokkos::View<ComplexType**, Kokkos::LayoutRight, internal::SpaceType<Space>> device_contiguous(
-        "device_contiguous", _batch_size, _dim);
-    Kokkos::deep_copy(device_contiguous, _raw);
+        Kokkos::ViewAllocateWithoutInitializing("device_contiguous"), _batch_size, _dim);
+    const ExecutionSpaceType exec{};
+    Kokkos::deep_copy(exec, device_contiguous, _raw);
+    exec.fence();
     auto view_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), device_contiguous);
     std::vector vv(_raw.extent(0), std::vector(_raw.extent(1), StdComplex(0.)));
     for (size_t i = 0; i < view_h.extent(0); ++i) {
@@ -601,13 +603,17 @@ void StateVectorBatched<Prec, Space>::load(const StateVectorBatched<Prec, Space>
             "invalid length of state");
     }
 
-    Kokkos::deep_copy(_raw, other._raw);
+    const ExecutionSpaceType exec{};
+    Kokkos::deep_copy(exec, _raw, other._raw);
+    exec.fence();
 }
 
 template <Precision Prec, ExecutionSpace Space>
 StateVectorBatched<Prec, Space> StateVectorBatched<Prec, Space>::copy() const {
     auto cp = StateVectorBatched<Prec, Space>::uninitialized_state(_batch_size, _n_qubits);
-    Kokkos::deep_copy(cp._raw, _raw);
+    const ExecutionSpaceType exec{};
+    Kokkos::deep_copy(exec, cp._raw, _raw);
+    exec.fence();
     return cp;
 }
 
