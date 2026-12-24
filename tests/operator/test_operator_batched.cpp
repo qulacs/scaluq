@@ -213,6 +213,47 @@ TYPED_TEST(OperatorBatchedTest, ScaleByBatchCoefficients) {
     EXPECT_EQ(original.to_string(), scaled.to_string());
 }
 
+TYPED_TEST(OperatorBatchedTest, PauliVectorArithmetic) {
+    constexpr Precision Prec = TestFixture::Prec;
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    using Pauli = PauliOperator<Prec>;
+    const std::vector<std::vector<Pauli>> rows{
+        {Pauli("X 0", 1.), Pauli("Y 0", 2.)}, {}, {Pauli("Z 0", 4.)}};
+    const std::vector<Pauli> pauli{Pauli("Z 0", 3.), Pauli("X 0", 5.), Pauli("X 0", 7.)};
+    OperatorBatched<Prec, Space> original(rows);
+
+    // operator+ appends pauli[batch] to each row; operator- appends its negation.
+    const auto added = original + pauli;
+    const auto subtracted = original - pauli;
+    for (std::size_t batch = 0; batch < rows.size(); ++batch) {
+        const auto added_terms = added.get_operator_at(batch).get_terms();
+        const auto subtracted_terms = subtracted.get_operator_at(batch).get_terms();
+        ASSERT_EQ(added_terms.size(), rows[batch].size() + 1);
+        ASSERT_EQ(subtracted_terms.size(), rows[batch].size() + 1);
+        EXPECT_EQ(added_terms.back().to_string(), pauli[batch].to_string());
+        EXPECT_EQ(subtracted_terms.back().coef(), -pauli[batch].coef());
+    }
+
+    // operator* / operator*= multiply every term in a row by pauli[batch],
+    // without touching the next row (including past an empty row).
+    const auto multiplied = original * pauli;
+    for (std::size_t batch = 0; batch < rows.size(); ++batch) {
+        const auto terms = multiplied.get_operator_at(batch).get_terms();
+        ASSERT_EQ(terms.size(), rows[batch].size());
+        for (std::size_t term = 0; term < rows[batch].size(); ++term) {
+            EXPECT_EQ(terms[term].to_string(), (rows[batch][term] * pauli[batch]).to_string());
+        }
+    }
+    original *= pauli;
+    EXPECT_EQ(original.to_string(), multiplied.to_string());
+
+    // A vector whose size differs from the batch size is rejected.
+    const std::vector<Pauli> wrong_size{Pauli("X 0", 1.)};
+    EXPECT_THROW(original + wrong_size, std::runtime_error);
+    EXPECT_THROW(original * wrong_size, std::runtime_error);
+    EXPECT_THROW(original *= wrong_size, std::runtime_error);
+}
+
 TYPED_TEST(OperatorBatchedTest, SpaceConversionCreatesIndependentCopy) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
