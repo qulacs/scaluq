@@ -8,12 +8,17 @@ template <Precision Prec>
 std::string PauliGateImpl<Prec>::to_string(const std::string& indent) const {
     std::ostringstream ss;
     auto controls = this->control_qubit_list();
+    auto control_values = this->control_value_list();
     ss << indent << "Gate Type: Pauli\n";
     ss << indent << "  Control Qubits: {";
     for (std::uint32_t i = 0; i < controls.size(); ++i)
         ss << controls[i] << (i == controls.size() - 1 ? "" : ", ");
     ss << "}\n";
-    ss << indent << "  Pauli Operator: \"" << _pauli.get_pauli_string() << "\"";
+    ss << indent << "  Control Value: {";
+    for (std::uint32_t i = 0; i < control_values.size(); ++i)
+        ss << control_values[i] << (i == control_values.size() - 1 ? "" : ", ");
+    ss << "}\n";
+    ss << indent << "  Pauli Operator: " << _pauli.to_string();
     return ss.str();
 }
 #define DEFINE_PAULI_GATE_UPDATE(ContextClass, state_member, Space)                            \
@@ -55,13 +60,18 @@ template <Precision Prec>
 std::string PauliRotationGateImpl<Prec>::to_string(const std::string& indent) const {
     std::ostringstream ss;
     auto controls = this->control_qubit_list();
+    auto control_values = this->control_value_list();
     ss << indent << "Gate Type: PauliRotation\n";
     ss << indent << "  Angle: " << static_cast<double>(_angle) << "\n";
     ss << indent << "  Control Qubits: {";
     for (std::uint32_t i = 0; i < controls.size(); ++i)
         ss << controls[i] << (i == controls.size() - 1 ? "" : ", ");
     ss << "}\n";
-    ss << indent << "  Pauli Operator: \"" << _pauli.get_pauli_string() << "\"";
+    ss << indent << "  Control Value: {";
+    for (std::uint32_t i = 0; i < control_values.size(); ++i)
+        ss << control_values[i] << (i == control_values.size() - 1 ? "" : ", ");
+    ss << "}\n";
+    ss << indent << "  Pauli Operator: " << _pauli.to_string();
     return ss.str();
 }
 #define DEFINE_PAULI_ROTATION_GATE_UPDATE(ContextClass, state_member, Space)                   \

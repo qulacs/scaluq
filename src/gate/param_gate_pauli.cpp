@@ -20,12 +20,18 @@ template <Precision Prec>
 std::string ParamPauliRotationGateImpl<Prec>::to_string(const std::string& indent) const {
     std::ostringstream ss;
     auto controls = this->control_qubit_list();
+    auto control_values = this->control_value_list();
     ss << indent << "Gate Type: ParamPauliRotation\n";
+    ss << indent << "  Parameter Coefficient: " << static_cast<double>(this->_pcoef) << "\n";
     ss << indent << "  Control Qubits: {";
     for (std::uint32_t i = 0; i < controls.size(); ++i)
         ss << controls[i] << (i == controls.size() - 1 ? "" : ", ");
     ss << "}\n";
-    ss << indent << "  Pauli Operator: \"" << _pauli.get_pauli_string() << "\"";
+    ss << indent << "  Control Value: {";
+    for (std::uint32_t i = 0; i < control_values.size(); ++i)
+        ss << control_values[i] << (i == control_values.size() - 1 ? "" : ", ");
+    ss << "}\n";
+    ss << indent << "  Pauli Operator: " << _pauli.to_string();
     return ss.str();
 }
 template <Precision Prec>
