@@ -192,3 +192,41 @@ zero probability of 0: 0.25
 zero probability of 1: 0.25
 marginal probability of [1, UNMEASURED]: 0.7499999999999999
 ```
+
+### 振幅の転送と選択
+
+`f32` `f64`精度の状態では {func}`get_amplitudes_numpy <scaluq.StateVector.get_amplitudes_numpy>` は独立した、dtypeが `complex64` か `complex128` の連続したNumpy配列を返します。  
+{func}`load(array) <scaluq.StateVector.load>` ではその状態の次元の一次元Numpy配列を受け取り、必要であればネイティブのdtypeかC連続メモリ配置に変換してその状態に直接コピーします。  
+これらのパスはPythonの複雑なオブジェクトを振幅毎に作ることを回避します。
+
+{func}`get_amplitudes(start, count) <scaluq.StateVector.get_amplitudes>` は状態の次元の連続した範囲から振幅を取得します。
+
+{func}`extract_substate(fixed_qubits, values) <scaluq.StateVector.extract_substate>` はリストアップされた量子ビットを0または1に固定し、量子ビットの元の昇順インデックスを保ったままサブ状態を返します。返されるサブ状態は正規化されていません。
+
+対照的に、 {func}`embed_substate(small, target_qubits) <scaluq.StateVector.embed_substate>` は `small` 状態を指定された量子ビットに埋め込み、状態を置き換えます。`target_qubits` のj番目の要素は、 `small` の第`j`量子ビットに対応する配置先の量子ビットを表します。それ以外の量子ビットはすべて $\ket{0}$ 状態になります。
+
+### バッチ実行での重み付き演算子
+
+{class}`scaluq.StateVectorBatched` の {func}`get_linear_combination(coefs) <scaluq.StateVectorBatched.get_linear_combination>` は正規化はされていない、新たな `sum_b coefs[b] * states[b]` 状態を返します。空のバッチ状態ベクトルは同じ量子ビット数をもつ零状態を返します。
+
+{func}`multiply_coef(coefs) <scaluq.StateVectorBatched.multiply_coef>` はそれぞれのバッチIDの状態に対して対応する係数をかけます。 
+{func}`add_state_vector_with_coef(coefs, other) <scaluq.StateVectorBatched.add_state_vector_with_coef>` では `other` に係数がかけられたものが状態に足されます。
+係数の数はバッチサイズに、バッチ状態は共に次元が一致していなければなりません。
+
+{func}`inner_product(bra, ket) <scaluq.StateVectorBatched.inner_product>` はバッチIDごとに`bra` は共役として内積が計算され、それらを返します。
+バッチ状態は精度、実行空間、バッチサイズ、量子ビット数の全てが共に同じでなければなりません。それぞれの内積はその状態の精度で計算され、倍精度で集約されます。
+
+### 対角演算子を作用させる
+
+Zの和の対角成分を一度事前計算し、状態を通して再利用します。
+{func}`multiply_elementwise(diagonal) <scaluq.StateVector.multiply_elementwise>` は要素ごとの振幅をかけることでその場で対角成分を作用させます。
+
+```python
+state = StateVector(2)
+state.load([1, 2, 3, 4])
+diagonal = StateVector(2)
+# 0.5 Z0 + 0.25 Z1 の対角成分 (リトルエンディアン)
+diagonal.load([0.75, -0.25, 0.25, -0.75])
+state.multiply_elementwise(diagonal)
+# state: [(0.75,0), (-0.5,0), (0.75,0), (-3,0)]
+```

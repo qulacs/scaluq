@@ -29,11 +29,11 @@ State vector :
 
 ## Getting property of StateVector
 
-{func}`n_qubits <scaluq.StateVector>` returns the number of qubits $n$.
+{func}`n_qubits <scaluq.StateVector.n_qubits>` returns the number of qubits $n$.
 
-{func}`dim <scaluq.StateVector>` returns the dimension of the vector $2^n$.
+{func}`dim <scaluq.StateVector.dim>` returns the dimension of the vector $2^n$.
 
-{func}`get_amplitudes <scaluq.StateVector>` returns the content of StateVector as type `list[complex]`.
+{func}`get_amplitudes <scaluq.StateVector.get_amplitudes>` returns the content of StateVector as type `list[complex]`.
 
 {meth}`get_squared_norm <scaluq.StateVector.get_squared_norm>` returns the squared norm of the state $\braket{\phi, \phi}$ which must be equal to $1$ with normalized states.
 
@@ -41,9 +41,9 @@ State vector :
 
 In addition to the constructor, you can initialize state with some static functions.
 
-{func}`Haar_random_state <scaluq.StateVector>` initialize state with Haar random state. You pass seed as an optional argument. Without passing seed, the random device of system is used.
+{func}`Haar_random_state <scaluq.StateVector.Haar_random_state>` initialize state with Haar random state. You pass seed as an optional argument. Without passing seed, the random device of system is used.
 
-{func}`uninitialized_state <scaluq.StateVector>` only allocate memory on the execution space without initializing. The content of the vector is undefined. It is not guaranteed to be normalized. Since allocating the vector by this function is faster than other initializing functions, you should use this if you will load other vector immediately after.
+{func}`uninitialized_state <scaluq.StateVector.uninitialized_state>` only allocate memory on the execution space without initializing. The content of the vector is undefined. It is not guaranteed to be normalized. Since allocating the vector by this function is faster than other initializing functions, you should use this if you will load other vector immediately after.
 
 ```py
 from scaluq import StateVector
@@ -131,9 +131,9 @@ detached copy: [0j, 0j, (1+0j), 0j]
 
 You can perform some operations to {class}`StateVector <scaluq.StateVector>`.
 
-`add_state_vector_with_coef` is used to update the vector by adding $c\ket{\psi}$, where `c` is a complex number and $\ket{\psi}$ is another state vector with same dimension.
+{func}`add_state_vector_with_coef <scaluq.StateVector.add_state_vector_with_coef>` is used to update the vector by adding $c\ket{\psi}$, where `c` is a complex number and $\ket{\psi}$ is another state vector with same dimension.
 
-`multiply_coef` is used to update the vector by multiplying a complex number.
+{func}`multiply_coef <scaluq.StateVector.multiply_coef>` is used to update the vector by multiplying a complex number.
 
 ```py
 import math
@@ -193,34 +193,24 @@ marginal probability of [1, UNMEASURED]: 0.7499999999999999
 
 ### Transferring and selecting amplitudes
 
-For `f32` and `f64` states, `get_amplitudes_numpy()` returns an independent,
-contiguous NumPy array with the native `complex64` or `complex128` dtype.
-`load(array)` also accepts a one-dimensional NumPy array of the state dimension
-and copies it directly into the state, converting it to the native dtype and
-C-contiguous layout first if needed. These paths avoid creating Python complex
-objects for every amplitude.
+For `f32` and `f64` states, {func}`get_amplitudes_numpy <scaluq.StateVector.get_amplitudes_numpy>` returns an independent, contiguous NumPy array with the native `complex64` or `complex128` dtype.
+{func}`load(array) <scaluq.StateVector.load>` also accepts a one-dimensional NumPy array of the state dimension and copies it directly into the state, converting it to the native dtype and C-contiguous layout first if needed.
+These paths avoid creating Python complex objects for every amplitude.
 
-`get_amplitudes(start, count)` reads a contiguous range within the state dimension.
+{func}`get_amplitudes(start, count) <scaluq.StateVector.get_amplitudes>` reads a contiguous range within the state dimension.
 
-`extract_substate(fixed_qubits, values)` fixes the listed qubits to 0 or 1 and
-returns the remaining qubits in ascending original index order. It does not
-normalize the result. Conversely, `embed_substate(small, target_qubits)`
-replaces the state with `small` mapped onto the listed qubits, where entry `j`
-of the list is qubit `j` of `small`; all other qubits are zero.
+{func}`extract_substate(fixed_qubits, values) <scaluq.StateVector.extract_substate>` fixes the listed qubits to 0 or 1 and returns the remaining qubits in ascending original index order. It does not normalize the result.
+Conversely, {func}`embed_substate(small, target_qubits) <scaluq.StateVector.embed_substate>` replaces the state with `small` mapped onto the listed qubits, where entry `j` of the list is qubit `j` of `small`; all other qubits are zero.
 
 ### Weighted operations on batches
 
-For a `StateVectorBatched`, `get_linear_combination(coefs)` returns a new state
-`sum_b coefs[b] * states[b]`, without normalization. An empty batch returns a
-zero state with the same number of qubits. `multiply_coef(coefs)` scales each
-batch entry by its corresponding coefficient; `add_state_vector_with_coef(coefs,
-other)` adds the corresponding weighted entries of `other`. The coefficient
-count must match the batch size and both batches must have matching dimensions.
+For a `StateVectorBatched`, `get_linear_combination(coefs)` returns a new state `sum_b coefs[b] * states[b]`, without normalization. An empty batch returns a zero state with the same number of qubits. 
 
-`StateVectorBatched.inner_product(bra, ket)` returns one complex inner product
-per batch entry, with the first argument conjugated. Both batches must have the
-same precision, execution space, batch size, and number of qubits. Each complex
-product is computed in the state's precision and accumulated in double precision.
+{func}`multiply_coef(coefs) <scaluq.StateVectorBatched.multiply_coef>` scales each batch entry by its corresponding coefficient; {func}`add_state_vector_with_coef(coefs, other) <scaluq.StateVectorBatched.add_state_vector_with_coef>` adds the corresponding weighted entries of `other`. 
+The coefficient count must match the batch size and both batches must have matching dimensions.
+
+{func}`inner_product(bra, ket) <scaluq.StateVectorBatched.inner_product>` returns one complex inner product per batch entry, with the first argument conjugated. 
+Both batches must have the same precision, execution space, batch size, and number of qubits. Each complex product is computed in the state's precision and accumulated in double precision.
 
 ### Applying diagonal operators
 
@@ -235,4 +225,5 @@ diagonal = StateVector(2)
 # Diagonal of 0.5 Z0 + 0.25 Z1, in little-endian basis order.
 diagonal.load([0.75, -0.25, 0.25, -0.75])
 state.multiply_elementwise(diagonal)
+# state: [(0.75,0), (-0.5,0), (0.75,0), (-3,0)]
 ```

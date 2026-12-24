@@ -70,8 +70,14 @@ trans_amp = op.get_transition_amplitude(target_state, state)
 print(f"Transition amplitude: {trans_amp}") # e.g., (0.2589420813971237+0.355705558096908j)
 ```
 
+### パウリ演算子の和の適用
+
+{func}`apply_add(input, output, coef) <scaluq.PauliOperator.apply_add>` はPが保持する係数も含めて `coef * P * input` を `output` に加算します。 `input` と `output` は実体の異なる状態ベクトルである必要があり、実体が同じ状態ベクトルを両方に渡した場合の動作は未定義です。
+
 ### グループ化されたパウリ演算子の和
 
-`GroupedPauliOperator(n_qubits, terms, cache_budget=0)` は `PauliOperator` のリストのスナップショットを取り、X/Y のビット反転マスクが等しい項をまとめます。`apply_add(input, output, coef=1)` は `coef * H * input` を `output` に**加算**します。`input` と `output` は重なってはいけません。同じ状態ベクトルを両方に渡した場合の動作は未定義です。`get_expectation_value(state)` と `get_transition_amplitude(bra, ket)` も提供し、いずれも複素係数を保持します。
+{class}`GroupedPauliOperator(n_qubits, terms, cache_budget=0) <scaluq.GroupedPauliOperator>` は `PauliOperator` のリストのスナップショットを取り、X/Y のビット反転マスクが等しい項をまとめます。
+{func}`apply_add(input, output, coef=1) <scaluq.GroupedPauliOperator.apply_add>` は `coef * H * input` を `output` に加算します。 `input` と `output` は実体の異なる状態ベクトルである必要があり、実体が同じ状態ベクトルを両方に渡した場合の動作は未定義です。
+{func}`get_expectation_value(state) <scaluq.GroupedPauliOperator.get_expectation_value>` と {func}`get_transition_amplitude(bra, ket) <scaluq.GroupedPauliOperator.get_transition_amplitude>` も提供し、いずれも複素係数を保持します。
 
-キャッシュ予算はバイト単位で、項のメタデータを除く対角重み配列を対象とします。すべての配列が収まる場合、構築に O(L 2^n)、各適用・遷移振幅の計算に O(G 2^n) かかります（L は項数、G はグループ数）。収まらない場合は呼び出しごとに項を逐次評価し、O(L 2^n) かかります。既定の予算は 0 です。`n_groups()` と `is_cached()` で選択された表現を確認できます。
+キャッシュ予算はバイト単位で、項のメタデータを除く対角重み配列を対象とします。すべての配列が収まる場合、構築に $O(L 2^n)$、各適用・遷移振幅の計算に $O(G 2^n)$ かかります（ $L$ は項数、 $G$ はグループ数）。収まらない場合は呼び出しごとに項を逐次評価し、$O(L 2^n)$ かかります。既定の予算は 0 です。{func}`n_groups <scaluq.GroupedPauliOperator.n_groups>` と {func}`is_cached <scaluq.GroupedPauliOperator.is_cached>` で選択された表現を確認できます。

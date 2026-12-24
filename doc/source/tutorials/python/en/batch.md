@@ -48,7 +48,7 @@ You can apply a {class}`scaluq.Circuit` to a {class}`scaluq.StateVectorBatched`.
 
 ### Set Different States
 
-You can prepare different initial states for each batch index using {func}`set_state_vector_at <scaluq.StateVectorBatched>`.
+You can prepare different initial states for each batch index using {func}`set_state_vector_at <scaluq.StateVectorBatched.set_state_vector_at>`.
 
 ```py
 from scaluq import Circuit, StateVectorBatched, StateVector
