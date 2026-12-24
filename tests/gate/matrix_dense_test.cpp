@@ -33,7 +33,7 @@ void check_general_dense() {
     }();
     // Small matrices check the generic entry point, which may also be used directly.
     // Four or more targets exercise the public gate's general-matrix dispatch.
-    for (std::uint64_t targets : {0x0, 0x1, 0x5, 0x15, 0xf, 0xf0, 0x55, 0xdb, 0xff}) {
+    for (std::uint64_t targets : {0x0, 0x1, 0x3, 0x5, 0x15, 0xf, 0xf0, 0x55, 0xdb, 0xff}) {
         std::vector<std::uint64_t> positions;
         for (unsigned q = 0; q < qubits; ++q)
             if (targets & (1ULL << q)) positions.push_back(q);
@@ -108,5 +108,31 @@ void check_general_dense() {
 TYPED_TEST(GeneralDenseMatrixTest, TargetsControlsAndBatches) {
     check_general_dense<TestFixture::Prec, TestFixture::Space, false>();
     check_general_dense<TestFixture::Prec, TestFixture::Space, true>();
+}
+
+TYPED_TEST(GeneralDenseMatrixTest, InLaneSwapAndPermutation) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    auto state = StateVectorBatched<P, S>::uninitialized_state(2, 6);
+    std::vector<std::vector<StdComplex>> expected(2, std::vector<StdComplex>(64));
+    for (std::size_t b = 0; b < expected.size(); ++b)
+        for (std::size_t i = 0; i < 64; ++i) expected[b][i] = StdComplex(i + 64 * b, 63 - i);
+    state.load(expected);
+    gate::Swap<P>(0, 1, {3}, {0})->update_quantum_state(state);
+    for (auto& row : expected)
+        for (std::size_t i = 0; i < 64; ++i)
+            if ((i & 11) == 1) std::swap(row[i], row[i ^ 3]);
+    EXPECT_EQ(state.get_amplitudes(), expected);
+
+    scaluq::internal::permutation_gate({}, state);
+    scaluq::internal::permutation_gate({{1, 1}, {5, 4}, {0, 1}}, state);
+    for (auto& row : expected) {
+        const auto input = row;
+        for (std::size_t i = 0; i < 64; ++i) {
+            const auto j = (i & 12) | ((i & 17) << 1) | ((i & 34) >> 1);
+            row[i] = input[j];
+        }
+    }
+    EXPECT_EQ(state.get_amplitudes(), expected);
 }
 }  // namespace
