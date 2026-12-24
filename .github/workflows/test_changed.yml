@@ -114,6 +114,8 @@ jobs:
             script/related-test-files
             CMakeLists.txt
             src/CMakeLists.txt
+            src/scaluq_pch.hpp
+            include/scaluq/prec_space.hpp
             tests/CMakeLists.txt
             tests/cmake/**
             script/install_sde

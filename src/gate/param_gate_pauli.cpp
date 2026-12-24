@@ -1,5 +1,6 @@
 #include <scaluq/gate/param_gate_pauli.hpp>
 #include <scaluq/operator/apply_pauli.hpp>
+#include <scaluq/prec_space.hpp>
 
 #include "update_ops.hpp"
 

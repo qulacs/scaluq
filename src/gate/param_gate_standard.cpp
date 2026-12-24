@@ -1,4 +1,5 @@
 #include <scaluq/gate/param_gate_standard.hpp>
+#include <scaluq/prec_space.hpp>
 
 #include "update_ops.hpp"
 #include "update_ops_matrix_2x2.hpp"

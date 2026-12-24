@@ -1,3 +1,5 @@
+#include <scaluq/prec_space.hpp>
+
 #include "update_ops.hpp"
 #include "update_ops_matrix_2x2.hpp"
 #include "update_ops_matrix_4x4.hpp"
