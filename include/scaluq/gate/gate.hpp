@@ -647,6 +647,8 @@ public:
         else if (type == "SqrtXdag") gate = GetGateFromJson<SqrtXdagGateImpl<Prec>>::get(j);
         else if (type == "SqrtY") gate = GetGateFromJson<SqrtYGateImpl<Prec>>::get(j);
         else if (type == "SqrtYdag") gate = GetGateFromJson<SqrtYdagGateImpl<Prec>>::get(j);
+        else if (type == "P0") gate = GetGateFromJson<P0GateImpl<Prec>>::get(j);
+        else if (type == "P1") gate = GetGateFromJson<P1GateImpl<Prec>>::get(j);
         else if (type == "Measurement") gate = GetGateFromJson<MeasurementGateImpl<Prec>>::get(j);
         else if (type == "RX") gate = GetGateFromJson<RXGateImpl<Prec>>::get(j);
         else if (type == "RY") gate = GetGateFromJson<RYGateImpl<Prec>>::get(j);
