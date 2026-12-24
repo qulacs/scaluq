@@ -401,10 +401,13 @@ void bind_state_state_vector_hpp(nb::module_& m) {
                                                      internal::SpaceType<Space>,
                                                      Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
                     auto size = state.dim() * sizeof(Raw);
+                    const internal::SpaceType<Space> exec{};
                     Kokkos::deep_copy(
+                        exec,
                         HostBytes(reinterpret_cast<unsigned char*>(data.data()), size),
                         DeviceBytes(reinterpret_cast<const unsigned char*>(state._raw.data()),
                                     size));
+                    exec.fence();
                     return array;
                 } else {
                     throw std::invalid_argument("NumPy transfer supports f32 and f64 states");
@@ -640,11 +643,14 @@ void bind_state_state_vector_hpp(nb::module_& m) {
                                              internal::SpaceType<Space>,
                                              Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
                             auto size = state.dim() * sizeof(Raw);
+                            const internal::SpaceType<Space> exec{};
                             Kokkos::deep_copy(
+                                exec,
                                 DeviceBytes(reinterpret_cast<unsigned char*>(state._raw.data()),
                                             size),
                                 HostBytes(reinterpret_cast<const unsigned char*>(value.data()),
                                           size));
+                            exec.fence();
                         } else if constexpr (std::is_same_v<T, std::vector<StdComplex>>) {
                             state.load(value);
                         } else {
