@@ -508,7 +508,7 @@ OperatorBatched<internal::Prec, internal::Space>::operator+(const OperatorBatche
     res._ops = Kokkos::View<Pauli*, ExecutionSpaceType>(
         Kokkos::ViewAllocateWithoutInitializing("operator_ops"), row_ptr_h.back());
     Kokkos::parallel_for(
-        "operator+",
+        "operator*",
         Kokkos::TeamPolicy<ExecutionSpaceType>(_row_ptr.extent(0) - 1, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(const Kokkos::TeamPolicy<ExecutionSpaceType>::member_type& team) {
             std::uint64_t batch_id = team.league_rank();
@@ -548,7 +548,7 @@ OperatorBatched<internal::Prec, internal::Space>::operator*(const OperatorBatche
     res._ops = Kokkos::View<Pauli*, ExecutionSpaceType>(
         Kokkos::ViewAllocateWithoutInitializing("operator_ops"), row_ptr_h.back());
     Kokkos::parallel_for(
-        "operator+",
+        "operator*",
         Kokkos::TeamPolicy<ExecutionSpaceType>(_row_ptr.extent(0) - 1, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(const Kokkos::TeamPolicy<ExecutionSpaceType>::member_type& team) {
             std::uint64_t batch_id = team.league_rank();
@@ -572,10 +572,12 @@ template <>
 OperatorBatched<internal::Prec, internal::Space>
 OperatorBatched<internal::Prec, internal::Space>::operator+(
     const std::vector<PauliOperator<internal::Prec>>& pauli) const {
-    if (_row_ptr.extent(0) != pauli.size()) {
+    if (batch_size() != pauli.size()) {
         throw std::runtime_error(
-            "OperatorBatched::operator+: batch size of both operators must be same");
+            "OperatorBatched::operator+: size of pauli must be equal to batch size");
     }
+    auto pauli_view =
+        internal::convert_vector_to_view<PauliOperator<internal::Prec>, internal::Space>(pauli);
     std::vector<std::uint64_t> row_ptr_h;
     row_ptr_h.push_back(0);
     for (std::uint64_t i = 0; i < _row_ptr.extent(0) - 1; ++i) {
@@ -597,7 +599,7 @@ OperatorBatched<internal::Prec, internal::Space>::operator+(
             std::uint64_t begin_res = res._row_ptr(batch_id);
             Kokkos::parallel_for(
                 Kokkos::TeamThreadRange(team, end - begin + 1), [&](std::uint64_t i) {
-                    res._ops[begin_res + i] = (i < end - begin ? _ops[begin + i] : pauli[batch_id]);
+                    res._ops[begin_res + i] = (i < end - begin ? _ops[begin + i] : pauli_view(batch_id));
                 });
         });
     return res;
@@ -607,21 +609,25 @@ template <>
 OperatorBatched<internal::Prec, internal::Space>
 OperatorBatched<internal::Prec, internal::Space>::operator*(
     const std::vector<PauliOperator<internal::Prec>>& pauli) const {
-    if (_row_ptr.extent(0) != pauli.size()) {
+    if (batch_size() != pauli.size()) {
         throw std::runtime_error(
-            "OperatorBatched::operator+: batch size of both operators must be same");
+            "OperatorBatched::operator*: size of pauli must be equal to batch size");
     }
+    auto pauli_view =
+        internal::convert_vector_to_view<PauliOperator<internal::Prec>, internal::Space>(pauli);
     OperatorBatched<internal::Prec, internal::Space> res = this->copy();
     Kokkos::parallel_for(
-        "operator+",
+        "operator*",
         Kokkos::TeamPolicy<ExecutionSpaceType>(_row_ptr.extent(0) - 1, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(const Kokkos::TeamPolicy<ExecutionSpaceType>::member_type& team) {
             std::uint64_t batch_id = team.league_rank();
             std::uint64_t begin = _row_ptr(batch_id);
             std::uint64_t end = _row_ptr(batch_id + 1);
             Kokkos::parallel_for(
-                Kokkos::TeamThreadRange(team, end - begin + 1),
-                [&](std::uint64_t i) { res._ops[begin + i] = _ops[begin + i] * pauli[batch_id]; });
+                Kokkos::TeamThreadRange(team, end - begin),
+                [&](std::uint64_t i) {
+                    res._ops[begin + i] = _ops[begin + i] * pauli_view(batch_id);
+                });
         });
     return res;
 }
@@ -630,20 +636,22 @@ template <>
 OperatorBatched<internal::Prec, internal::Space>&
 OperatorBatched<internal::Prec, internal::Space>::operator*=(
     const std::vector<PauliOperator<internal::Prec>>& pauli) {
-    if (_row_ptr.extent(0) != pauli.size()) {
+    if (batch_size() != pauli.size()) {
         throw std::runtime_error(
-            "OperatorBatched::operator*: batch size of both operators must be same");
+            "OperatorBatched::operator*=: size of pauli must be equal to batch size");
     }
+    auto pauli_view =
+        internal::convert_vector_to_view<PauliOperator<internal::Prec>, internal::Space>(pauli);
     Kokkos::parallel_for(
-        "operator+",
+        "operator*=",
         Kokkos::TeamPolicy<ExecutionSpaceType>(_row_ptr.extent(0) - 1, Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(const Kokkos::TeamPolicy<ExecutionSpaceType>::member_type& team) {
             std::uint64_t batch_id = team.league_rank();
             std::uint64_t begin = _row_ptr(batch_id);
             std::uint64_t end = _row_ptr(batch_id + 1);
             Kokkos::parallel_for(
-                Kokkos::TeamThreadRange(team, end - begin + 1),
-                [&](std::uint64_t i) { _ops[begin + i] = _ops[begin + i] * pauli[batch_id]; });
+                Kokkos::TeamThreadRange(team, end - begin),
+                [&](std::uint64_t i) { _ops[begin + i] = _ops[begin + i] * pauli_view(batch_id); });
         });
     return *this;
 }
