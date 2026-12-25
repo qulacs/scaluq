@@ -1010,7 +1010,13 @@ std::string dumps(const Circuit<Prec>& circuit, std::optional<std::uint64_t> n_q
     std::uint64_t required_n_qubits = 0;
     std::uint64_t required_n_clbits = 0;
     std::ostringstream body;
-    for (const auto& gate_with_key : circuit.gate_list()) {
+    const auto& gates = circuit.gate_list();
+    for (std::uint64_t idx = 0; idx < gates.size(); ++idx) {
+        if (circuit.get_classical_condition_at(idx)) {
+            throw std::runtime_error(
+                "OpenQASM 2.0 export does not support classically conditional gates");
+        }
+        const auto& gate_with_key = gates[idx];
         CircuitOpView view;
         if (gate_with_key.index() == 0) {
             view = classify_gate_for_export(std::get<0>(gate_with_key));

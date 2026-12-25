@@ -229,6 +229,31 @@ TYPED_TEST(Qasm2Test, RejectsParametricGateExport) {
     EXPECT_THROW(qasm2::dumps(circuit, 1), std::runtime_error);
 }
 
+TYPED_TEST(Qasm2Test, RejectsClassicallyConditionalGateExport) {
+    constexpr Precision Prec = TestFixture::Prec;
+    for (const auto& conditional_gate : {gate::X<Prec>(0), gate::I<Prec>()}) {
+        Circuit<Prec> circuit;
+        circuit.add_gate(gate::Measurement<Prec>(0, 0));
+        circuit.add_conditional_gate(conditional_gate, 0, true);
+
+        EXPECT_THROW(qasm2::dumps(circuit, 1), std::runtime_error);
+    }
+}
+
+TYPED_TEST(Qasm2Test, ReportsClassicalConditionForConditionalParametricGateExport) {
+    constexpr Precision Prec = TestFixture::Prec;
+    Circuit<Prec> circuit;
+    circuit.add_conditional_param_gate(gate::ParamRX<Prec>(0, 0.5), "theta", 0, true);
+
+    try {
+        (void)qasm2::dumps(circuit, 1);
+        FAIL() << "expected a classical condition export error";
+    } catch (const std::runtime_error& error) {
+        EXPECT_NE(std::string_view(error.what()).find("classically conditional gates"),
+                  std::string_view::npos);
+    }
+}
+
 TYPED_TEST(Qasm2Test, RejectsZeroQubitExport) {
     constexpr Precision Prec = TestFixture::Prec;
     Circuit<Prec> empty_circuit;

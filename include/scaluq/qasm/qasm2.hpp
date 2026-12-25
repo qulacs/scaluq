@@ -102,8 +102,9 @@ void bind_qasm2_hpp(nb::module_& m) {
                         "smallest value required by the circuit operands is used.")
                    .ret("str", "OpenQASM 2.0 source code.")
                    .note("Only gates representable by the supported OpenQASM 2.0/qelib1 subset "
-                         "can be exported. Unsupported gates, parametric gates, control value 0, "
-                         "and reset-after-measurement gates raise `RuntimeError`.")
+                         "can be exported. Unsupported gates, parametric gates, gates with "
+                         "classical conditions, control value 0, and reset-after-measurement "
+                         "gates raise `RuntimeError`.")
                    .ex(DocString::Code({">>> circuit = Circuit()",
                                         ">>> circuit.add_gate(gate.H(0))",
                                         ">>> print(qasm2.dumps(circuit, 1))",
