@@ -53,6 +53,19 @@ KOKKOS_INLINE_FUNCTION std::uint64_t insert_zero_at_mask_positions(std::uint64_t
 #endif
 }
 
+// Pack the selected bits in order of increasing significance.
+KOKKOS_INLINE_FUNCTION std::uint64_t extract_bits_at_mask(std::uint64_t value, std::uint64_t mask) {
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__) || defined(__SYCL_DEVICE_ONLY__) || \
+    !defined(__BMI2__)
+    std::uint64_t result = 0;
+    for (std::uint64_t sub = value & mask; sub; sub &= sub - 1)
+        result |= 1ULL << Kokkos::popcount(mask & ((sub & -sub) - 1));
+    return result;
+#else
+    return _pext_u64(value, mask);
+#endif
+}
+
 // Converts a vector of indices to a bitmask.
 template <bool enable_validate = true>
 inline std::uint64_t vector_to_mask(const std::vector<std::uint64_t>& indices) {
@@ -186,7 +199,7 @@ wrapped_host_view(const std::vector<T>& vec) {
 
 // Copy a host vector to an existing one-dimensional view, converting elements if needed.
 template <typename Source, typename Value, class... Properties>
-    requires (!std::is_const_v<Value> && !std::is_pointer_v<Value> && !std::is_array_v<Value>)
+    requires(!std::is_const_v<Value> && !std::is_pointer_v<Value> && !std::is_array_v<Value>)
 void convert_vector_to_view(const std::vector<Source>& source,
                             const Kokkos::View<Value*, Properties...>& destination) {
     const auto count = source.size();

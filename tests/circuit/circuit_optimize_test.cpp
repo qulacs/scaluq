@@ -91,5 +91,85 @@ TYPED_TEST(CircuitOptimizeTest, Basic) {
     circuit.update_quantum_state(state0, params);
     circuit.template optimize<Space>();
     circuit.update_quantum_state(state1, params);
-    assert(same_state(state0, state1));
+    EXPECT_TRUE(same_state(state0, state1));
+}
+
+TYPED_TEST(CircuitOptimizeTest, AbsorbsPauliAcrossWaitingGates) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    Circuit<P> c;
+    c.add_gate(gate::X<P>(0));
+    c.add_gate(gate::H<P>(1));
+    c.add_gate(gate::Pauli<P>(PauliOperator<P>("X 0 X 1")));
+    auto expected = StateVector<P, S>::Haar_random_state(2, 42);
+    auto actual = expected.copy();
+    c.update_quantum_state(expected);
+    c.template optimize<S>(2);
+    ASSERT_EQ(c.gate_list().size(), 1);
+    EXPECT_EQ(std::get<0>(c.gate_list().front())->operand_qubit_mask(), 2);
+    c.update_quantum_state(actual);
+    EXPECT_TRUE(same_state(expected, actual));
+}
+
+TYPED_TEST(CircuitOptimizeTest, KeepsSymbolicAndSingleGates) {
+    constexpr auto P = TestFixture::Prec;
+    Circuit<P> c;
+    c.add_gate(gate::Pauli<P>(PauliOperator<P>("X 0 Y 1")));
+    c.add_gate(gate::Pauli<P>(PauliOperator<P>("Z 1 X 2")));
+    c.add_gate(gate::Z<P>(2));
+    c.add_gate(gate::H<P>(3));
+    c.add_gate(gate::CX<P>(4, 5));
+    c.template optimize<TestFixture::Space>(1);
+    ASSERT_EQ(c.gate_list().size(), 3);
+    EXPECT_EQ(std::get<0>(c.gate_list()[0]).gate_type(), GateType::Pauli);
+    EXPECT_EQ(std::get<0>(c.gate_list()[1]).gate_type(), GateType::H);
+    EXPECT_EQ(std::get<0>(c.gate_list()[2]).gate_type(), GateType::X);
+}
+
+TYPED_TEST(CircuitOptimizeTest, ChangesCommonControlValue) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    Circuit<P> c;
+    c.add_gate(gate::H<P>(0, {2, 3}, {0, 1}));
+    c.add_gate(gate::RY<P>(1, .7, {2, 3}, {0, 1}));
+    c.add_gate(gate::X<P>(0, {2, 3}, {1, 1}));
+    auto expected = StateVector<P, S>::Haar_random_state(4, 31);
+    auto actual = expected.copy();
+    c.update_quantum_state(expected);
+    c.template optimize<S>(3);
+    ASSERT_EQ(c.gate_list().size(), 1);
+    EXPECT_EQ(std::get<0>(c.gate_list().front())->control_qubit_mask(), 8);
+    c.update_quantum_state(actual);
+    EXPECT_TRUE(same_state(expected, actual));
+}
+
+TYPED_TEST(CircuitOptimizeTest, ControlledDenseBothOrders) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    for (std::uint64_t width : {4, 6}) {
+        std::vector<std::uint64_t> targets;
+        ComplexMatrix wide = ComplexMatrix::Identity(1, 1);
+        for (std::uint64_t q = 1; q < width; ++q) {
+            targets.push_back(width - q);
+            wide = internal::kronecker_product(wide, gate::RY<P>(q, .37 * q)->get_matrix());
+        }
+        std::vector<Gate<P>> gates{gate::DenseMatrix<P, S>(targets, wide, {0}, {0}),
+                                   gate::RZ<P>(1, .23),
+                                   gate::H<P>(0),
+                                   gate::RY<P>(1, .41),
+                                   gate::CX<P>(1, 0),
+                                   gate::RX<P>(1, -.17)};
+        for (int order = 0; order < 2; ++order) {
+            Circuit<P> c;
+            for (const auto& g : gates) c.add_gate(g);
+            auto expected = StateVector<P, S>::Haar_random_state(width, 27);
+            auto actual = expected.copy();
+            c.update_quantum_state(expected);
+            c.template optimize<S>(width);
+            ASSERT_EQ(c.gate_list().size(), 1);
+            c.update_quantum_state(actual);
+            EXPECT_TRUE(same_state(expected, actual));
+            std::ranges::reverse(gates);
+        }
+    }
 }

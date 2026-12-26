@@ -480,40 +480,53 @@ void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
     std::vector<GateWithKey> new_gate_list;  // result
     std::vector<std::optional<ClassicalCondition>> new_classical_conditions;
     double global_phase = 0.;
-    std::vector<Gate<Prec>> gate_pool;  // waitlist for merge or push
+    struct WaitingEntry {
+        std::vector<Gate<Prec>> gates;
+        std::uint64_t operand_mask;
+        std::uint64_t control_mask;
+        std::uint64_t control_value_mask;
+    };
+    std::vector<WaitingEntry> gate_pool;  // waitlist for merge or push
     constexpr std::uint64_t NO_GATES = std::numeric_limits<std::uint64_t>::max();
     const std::uint64_t n_qubits = required_n_qubits();
     std::vector<std::uint64_t> waiting_gate_idx_at_qubit(
         n_qubits,
         NO_GATES);  // which gate is waiting in the qubit (by index of gate_pool)
-    auto get_operand_list = [&](const GateWithKey& gate_with_key) {
+    auto get_operand_mask = [&](const GateWithKey& gate_with_key) {
         if (gate_with_key.index() == 0)
-            return std::get<0>(gate_with_key)->operand_qubit_list();
+            return std::get<0>(gate_with_key)->operand_qubit_mask();
         else
-            return std::get<1>(gate_with_key).first->operand_qubit_list();
+            return std::get<1>(gate_with_key).first->operand_qubit_mask();
+    };
+    auto mark = [&](std::uint64_t mask, std::uint64_t idx) {
+        for (auto m = mask; m; m &= m - 1) waiting_gate_idx_at_qubit[std::countr_zero(m)] = idx;
     };
     auto push = [&](const GateWithKey& gate_with_key,
                     std::optional<ClassicalCondition> condition = std::nullopt) {
-        // clear waitlist and push gate to result
-        for (std::uint64_t operand : get_operand_list(gate_with_key)) {
-            waiting_gate_idx_at_qubit[operand] = NO_GATES;
-        }
         new_gate_list.push_back(gate_with_key);
         new_classical_conditions.push_back(std::move(condition));
     };
-    auto wait = [&](const Gate<Prec>& gate) {
-        // wait for merge or push
-        std::uint64_t new_idx = gate_pool.size();
-        for (std::uint64_t operand : gate->operand_qubit_list()) {
-            waiting_gate_idx_at_qubit[operand] = new_idx;
-        }
-        gate_pool.push_back(gate);
+    auto flush = [&](std::uint64_t idx) {
+        auto& entry = gate_pool[idx];
+        mark(entry.operand_mask, NO_GATES);
+        push(internal::merge_gates_dense<Prec, Space>(entry.gates));
+        entry.gates.clear();
+    };
+    auto wait_entry = [&](WaitingEntry entry) {
+        mark(entry.operand_mask, gate_pool.size());
+        gate_pool.push_back(std::move(entry));
+    };
+    auto wait = [&](Gate<Prec> gate) {
+        const auto ctrl = gate->control_qubit_mask();
+        const auto mask = gate->operand_qubit_mask();
+        const auto val = gate->control_value_mask() & ctrl;
+        wait_entry({{std::move(gate)}, mask, ctrl, val});
     };
     auto get_waiting_gate_indices = [&](const GateWithKey& gate_with_key) {
         std::vector<std::uint64_t> waiting_gate_indices;
-        for (std::uint64_t operand : get_operand_list(gate_with_key)) {
-            if (waiting_gate_idx_at_qubit[operand] != NO_GATES)
-                waiting_gate_indices.push_back(waiting_gate_idx_at_qubit[operand]);
+        for (auto m = get_operand_mask(gate_with_key); m; m &= m - 1) {
+            const auto idx = waiting_gate_idx_at_qubit[std::countr_zero(m)];
+            if (idx != NO_GATES) waiting_gate_indices.push_back(idx);
         }
         std::ranges::sort(waiting_gate_indices);
         waiting_gate_indices.erase(std::ranges::unique(waiting_gate_indices).begin(),
@@ -521,17 +534,7 @@ void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
         return waiting_gate_indices;
     };
     auto push_waiting_gates = [&](const GateWithKey& gate_with_key) {
-        for (std::uint64_t idx : get_waiting_gate_indices(gate_with_key)) {
-            push(gate_pool[idx]);
-        }
-    };
-    auto get_newly_applied_qubits = [&](const GateWithKey& gate_with_key) {
-        std::vector<std::uint64_t> newly_applied_qubits;
-        for (std::uint64_t operand : get_operand_list(gate_with_key)) {
-            if (waiting_gate_idx_at_qubit[operand] == NO_GATES)
-                newly_applied_qubits.push_back(operand);
-        }
-        return newly_applied_qubits;
+        for (std::uint64_t idx : get_waiting_gate_indices(gate_with_key)) flush(idx);
     };
 
     for (std::uint64_t idx = 0; idx < _gate_list.size(); ++idx) {
@@ -559,14 +562,9 @@ void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
             wait(gate);
             continue;
         }
-        std::vector<std::uint64_t> newly_applied_qubits = get_newly_applied_qubits(gate_with_key);
-        std::uint64_t new_gate_size =
-            std::accumulate(waiting_gate_indices.begin(),
-                            waiting_gate_indices.end(),
-                            newly_applied_qubits.size(),
-                            [&](std::uint64_t acc, std::uint64_t idx) {
-                                return acc + gate_pool[idx]->operand_qubit_list().size();
-                            });
+        auto merged_operands = gate->operand_qubit_mask();
+        for (std::uint64_t w : waiting_gate_indices) merged_operands |= gate_pool[w].operand_mask;
+        std::uint64_t new_gate_size = std::popcount(merged_operands);
         auto is_pauli = [&](const Gate<Prec>& gate) {
             return gate.gate_type() == GateType::X || gate.gate_type() == GateType::Y ||
                    gate.gate_type() == GateType::Z || gate.gate_type() == GateType::Pauli;
@@ -576,47 +574,71 @@ void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
         };
         bool all_pauli = is_pure_pauli(gate) &&
                          std::ranges::all_of(waiting_gate_indices, [&](std::uint64_t idx) {
-                             return is_pure_pauli(gate_pool[idx]);
+                             return gate_pool[idx].gates.size() == 1 &&
+                                    is_pure_pauli(gate_pool[idx].gates.front());
                          });
         if (waiting_gate_indices.size() == 1) {
-            const Gate<Prec>& previous_gate = gate_pool[waiting_gate_indices[0]];
+            const auto& previous = gate_pool[waiting_gate_indices[0]];
             // common control qubits are not counted as size
             std::uint64_t control_qubit_mask1 = gate->control_qubit_mask();
             std::uint64_t control_value_mask1 = gate->control_value_mask();
-            std::uint64_t control_qubit_mask2 = previous_gate->control_qubit_mask();
-            std::uint64_t control_value_mask2 = previous_gate->control_value_mask();
+            std::uint64_t control_qubit_mask2 = previous.control_mask;
+            std::uint64_t control_value_mask2 = previous.control_value_mask;
             new_gate_size -= std::popcount(control_qubit_mask1 & control_qubit_mask2 &
                                            ~(control_value_mask1 ^ control_value_mask2));
 
             // check whether both gates are pauli with same control qubits
             if (control_qubit_mask1 == control_qubit_mask2 &&
                 control_value_mask1 == control_value_mask2 && is_pauli(gate) &&
-                is_pauli(previous_gate)) {
+                previous.gates.size() == 1 && is_pauli(previous.gates.front())) {
                 all_pauli = true;
             }
         }
         if (all_pauli || new_gate_size <= max_block_size) {
             // merge with waiting gates
-            Gate<Prec> merged_gate = gate;
-            for (std::uint64_t idx : waiting_gate_indices) {
-                const auto& [new_merged_gate, phase] =
-                    merge_gate<Prec, Space>(gate_pool[idx], merged_gate);
-                merged_gate = new_merged_gate;
-                global_phase += phase;
-                // Cancellation can remove operands from the merged gate.
-                for (std::uint64_t operand : gate_pool[idx]->operand_qubit_list()) {
-                    waiting_gate_idx_at_qubit[operand] = NO_GATES;
+            Gate<Prec> incoming = gate;
+            std::vector<std::uint64_t> unabsorbed;
+            for (std::uint64_t w : waiting_gate_indices) {
+                const auto& previous = gate_pool[w];
+                mark(previous.operand_mask, NO_GATES);
+                if (previous.gates.size() == 1) {
+                    auto [merged, phase] = internal::try_merge_gate_symbolic<Prec, Space>(
+                        previous.gates.front(), incoming);
+                    if (merged.gate_type() != GateType::Unknown) {
+                        incoming = std::move(merged);
+                        global_phase += phase;
+                        continue;
+                    }
                 }
+                unabsorbed.push_back(w);
             }
-
-            // wait
-            wait(merged_gate);
+            if (unabsorbed.empty()) {
+                if (incoming.gate_type() != GateType::I) wait(std::move(incoming));
+            } else {
+                auto entry = std::move(gate_pool[unabsorbed.front()]);
+                auto append_entry = [&](WaitingEntry&& other) {
+                    entry.operand_mask |= other.operand_mask;
+                    entry.control_mask &=
+                        other.control_mask & ~(entry.control_value_mask ^ other.control_value_mask);
+                    entry.control_value_mask &= entry.control_mask;
+                    entry.gates.insert(entry.gates.end(),
+                                       std::make_move_iterator(other.gates.begin()),
+                                       std::make_move_iterator(other.gates.end()));
+                };
+                for (std::size_t i = 1; i < unabsorbed.size(); ++i)
+                    append_entry(std::move(gate_pool[unabsorbed[i]]));
+                if (incoming.gate_type() != GateType::I) {
+                    const auto ctrl = incoming->control_qubit_mask();
+                    const auto mask = incoming->operand_qubit_mask();
+                    const auto val = incoming->control_value_mask() & ctrl;
+                    append_entry({{std::move(incoming)}, mask, ctrl, val});
+                }
+                wait_entry(std::move(entry));
+            }
         } else {
             // not merge
             // push waiting gates
-            for (std::uint64_t idx : waiting_gate_indices) {
-                push(gate_pool[idx]);
-            }
+            for (std::uint64_t idx : waiting_gate_indices) flush(idx);
 
             // wait
             wait(gate);
@@ -630,7 +652,7 @@ void Circuit<Prec>::optimize(std::uint64_t max_block_size) {
     finally_waiting_gate_indices.erase(std::ranges::unique(finally_waiting_gate_indices).begin(),
                                        finally_waiting_gate_indices.end());
     for (std::uint64_t idx : finally_waiting_gate_indices) {
-        new_gate_list.push_back(gate_pool[idx]);
+        new_gate_list.push_back(internal::merge_gates_dense<Prec, Space>(gate_pool[idx].gates));
         new_classical_conditions.push_back(std::nullopt);
     }
     if (std::abs(global_phase) > 1e-12) push(gate::GlobalPhase<Prec>(global_phase));

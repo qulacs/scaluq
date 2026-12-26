@@ -131,6 +131,10 @@ public:
 
     int rows() const { return 0; }
     int cols() const { return 0; }
+    ComplexMatrix row(int) { return {}; }
+    ComplexMatrix diagonal() { return {}; }
+    void setOnes() {}
+    ComplexMatrix& operator+=(const ComplexMatrix&) { return *this; }
     bool allFinite() const { return true; }
     void resize(int, int) {}
     void setZero() {}
@@ -164,6 +168,7 @@ public:
     ComplexMatrix operator-(const ComplexMatrix&) const { return {}; }
     ComplexMatrix operator*(const ComplexMatrix&) const { return {}; }
     ComplexMatrix operator*(const Scalar&) const { return {}; }
+    ComplexMatrix& operator*=(const Scalar&) { return *this; }
     ComplexMatrix& operator/=(double) { return *this; }
     ComplexMatrix& operator/=(const Scalar&) { return *this; }
 

@@ -1,8 +1,19 @@
 #pragma once
 
+#include <span>
+
 #include "gate.hpp"
 
 namespace scaluq {
+namespace internal {
+template <Precision Prec, ExecutionSpace Space>
+std::pair<Gate<Prec>, double> try_merge_gate_symbolic(const Gate<Prec>& gate1,
+                                                      const Gate<Prec>& gate2);
+
+template <Precision Prec, ExecutionSpace Space>
+Gate<Prec> merge_gates_dense(std::span<const Gate<Prec>> gates);
+}  // namespace internal
+
 template <Precision Prec, ExecutionSpace Space>
 std::pair<Gate<Prec>, double> merge_gate(const Gate<Prec>& gate1, const Gate<Prec>& gate2);
 
