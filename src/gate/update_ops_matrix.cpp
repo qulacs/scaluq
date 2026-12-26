@@ -4,6 +4,8 @@
 #include <type_traits>
 #include <utility>
 
+#include <scaluq/prec_space.hpp>
+
 #include "update_ops.hpp"
 
 namespace scaluq::internal {

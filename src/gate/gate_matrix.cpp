@@ -2,6 +2,7 @@
 #include <cmath>
 #include <limits>
 #include <scaluq/gate/gate_matrix.hpp>
+#include <scaluq/prec_space.hpp>
 
 #ifndef SCALUQ_STATIC_ANALYSIS
 #include <Eigen/LU>

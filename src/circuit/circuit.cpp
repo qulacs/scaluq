@@ -3,6 +3,7 @@
 #include <scaluq/gate/gate_factory.hpp>
 #include <scaluq/gate/merge_gate.hpp>
 #include <scaluq/gate/param_gate_factory.hpp>
+#include <scaluq/prec_space.hpp>
 #include <scaluq/util/utility.hpp>
 
 namespace scaluq {

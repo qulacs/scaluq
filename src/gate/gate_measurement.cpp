@@ -2,6 +2,7 @@
 #include <bit>
 #include <cmath>
 #include <scaluq/gate/gate_measurement.hpp>
+#include <scaluq/prec_space.hpp>
 
 #include "update_ops.hpp"
 #include "update_ops_matrix_2x2.hpp"

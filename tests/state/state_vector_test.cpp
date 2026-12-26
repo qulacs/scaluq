@@ -3,6 +3,8 @@
 #include <array>
 #include <cmath>
 #include <scaluq/state/state_vector.hpp>
+#include <scaluq/util/utility.hpp>
+#include <set>
 
 #include "../test_environment.hpp"
 #include "../util/util.hpp"
@@ -23,6 +25,24 @@ TYPED_TEST(StateVectorTest, HaarRandomStateNorm) {
     }
 }
 
+TYPED_TEST(StateVectorTest, RejectsInvalidStorage) {
+    using State = StateVector<TestFixture::Prec, TestFixture::Space>;
+    using RawView = typename State::RawView;
+    const RawView odd_length("odd_length", 3);
+    EXPECT_THROW(static_cast<void>(State(odd_length)), std::invalid_argument);
+
+#ifndef KOKKOS_ENABLE_IMPL_VIEW_LEGACY
+    if constexpr (std::is_same_v<typename RawView::memory_space, Kokkos::HostSpace>) {
+        using Value = typename RawView::value_type;
+        using UnmanagedView =
+            Kokkos::View<Value*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+        alignas(Kokkos::Impl::MEMORY_ALIGNMENT) Value amplitudes[3];
+        const RawView misaligned(UnmanagedView(amplitudes + 1, 2));
+        EXPECT_THROW(static_cast<void>(State(misaligned)), std::invalid_argument);
+    }
+#endif
+}
+
 TYPED_TEST(StateVectorTest, OperationAtIndex) {
     constexpr Precision Prec = TestFixture::Prec;
     constexpr ExecutionSpace Space = TestFixture::Space;
@@ -31,6 +51,74 @@ TYPED_TEST(StateVectorTest, OperationAtIndex) {
         state.set_amplitude_at(i, 1);
         ASSERT_NEAR(state.get_amplitude_at(i).real(), 1., eps<Prec>);
         ASSERT_NEAR(state.get_amplitude_at(i).imag(), 0., eps<Prec>);
+    }
+    EXPECT_THROW(state.set_amplitude_at(state.dim(), 0), std::out_of_range);
+    EXPECT_THROW(static_cast<void>(state.get_amplitude_at(state.dim())), std::out_of_range);
+}
+
+TYPED_TEST(StateVectorTest, LoadAmplitudes) {
+    using State = StateVector<TestFixture::Prec, TestFixture::Space>;
+    for (const std::uint64_t n : {0, 1, 14}) {
+        SCOPED_TRACE(n);
+        auto state = State::uninitialized_state(n);
+        // Multiples of 1/64 up to 2 are exact in every precision, including BF16.
+        std::vector<StdComplex> amplitudes(state.dim());
+        for (std::uint64_t i = 0; i < state.dim(); ++i) {
+            amplitudes[i] = StdComplex((i % 127 + 1.) / 64., -(i % 113 + 1.) / 64.);
+        }
+        state.load(amplitudes);
+        EXPECT_EQ(state.get_amplitudes(), amplitudes);
+
+        if (n <= 1) {
+            State from_json(1);
+            Json{{"n_qubits", n}, {"amplitudes", amplitudes}}.get_to(from_json);
+            EXPECT_EQ(from_json.n_qubits(), n);
+            EXPECT_EQ(from_json.get_amplitudes(), amplitudes);
+
+            amplitudes.push_back(0.);
+            EXPECT_THROW(state.load(amplitudes), std::runtime_error);
+        }
+    }
+}
+
+TYPED_TEST(StateVectorTest, LoadUsesStateExecutionSpace) {
+    constexpr ExecutionSpace Space = TestFixture::Space;
+    using Exec = scaluq::internal::SpaceType<Space>;
+    if constexpr (std::is_same_v<typename Exec::memory_space, Kokkos::HostSpace>) {
+        namespace Tools = Kokkos::Tools::Experimental;
+        const auto previous = Tools::get_callbacks().begin_parallel_for;
+        if (previous != nullptr) {
+            GTEST_SKIP() << "External Kokkos Tools callback is already registered.";
+        }
+        struct CallbackGuard {
+            decltype(previous) restore;
+            ~CallbackGuard() { Tools::set_begin_parallel_for_callback(restore); }
+        } const guard{previous};
+
+        static std::set<Tools::DeviceType> used;
+        used.clear();
+        auto state = StateVector<TestFixture::Prec, Space>::uninitialized_state(14);
+        const std::vector<StdComplex> amplitudes(state.dim());
+        const std::vector<std::uint64_t> same_type(state.dim());
+
+        Tools::set_begin_parallel_for_callback(
+            [](const char*, std::uint32_t device_id, std::uint64_t*) {
+                used.insert(Tools::identifier_from_devid(device_id).type);
+            });
+        state.load(amplitudes);
+        const auto used_by_load = used;
+        used.clear();
+        static_cast<void>(
+            scaluq::internal::convert_vector_to_view<std::uint64_t, Space>(same_type));
+        const auto used_by_same_type = used;
+
+        const std::set expected{Tools::DeviceTypeTraits<Exec>::id};
+        EXPECT_EQ(used_by_load, expected);
+        if (Exec().concurrency() > 1) {
+            EXPECT_EQ(used_by_same_type, expected);
+        } else {
+            EXPECT_TRUE(used_by_same_type.empty() || used_by_same_type == expected);
+        }
     }
 }
 
@@ -230,6 +318,16 @@ TYPED_TEST(StateVectorTest, EntropyCalculation) {
             ASSERT_NEAR(ent, state.get_computational_basis_entropy(), eps<Prec>);
         }
     }
+}
+
+TYPED_TEST(StateVectorTest, GetMarginalProbabilityRejectsInvalidValue) {
+    using State = StateVector<TestFixture::Prec, TestFixture::Space>;
+    const State state(1);
+
+    EXPECT_THROW(static_cast<void>(state.get_marginal_probability({3})), std::runtime_error);
+    EXPECT_DOUBLE_EQ(state.get_marginal_probability({0}), 1.);
+    EXPECT_DOUBLE_EQ(state.get_marginal_probability({1}), 0.);
+    EXPECT_DOUBLE_EQ(state.get_marginal_probability({State::UNMEASURED}), 1.);
 }
 
 TYPED_TEST(StateVectorTest, GetMarginalProbability) {

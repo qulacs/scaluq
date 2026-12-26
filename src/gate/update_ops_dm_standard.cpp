@@ -3,6 +3,8 @@
 // Every gate is applied in a single in-place pass over the touched elements of ρ using the
 // block machinery in update_ops_dm_block.hpp (see the comment there for the block scheme).
 
+#include <scaluq/prec_space.hpp>
+
 #include "update_ops.hpp"
 #include "update_ops_dm_block.hpp"
 

@@ -4,6 +4,8 @@
 // K ≥ 3 targets (and mixtures on 3..6 qubits) use Kokkos teams that stage visited blocks in
 // team scratch: still a single in-place pass over ρ with no full-size temporaries.
 
+#include <scaluq/prec_space.hpp>
+
 #include "update_ops.hpp"
 #include "update_ops_dm_block.hpp"
 
