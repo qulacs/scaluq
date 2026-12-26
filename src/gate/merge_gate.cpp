@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <scaluq/constant.hpp>
 #include <scaluq/gate/gate_factory.hpp>
 #include <scaluq/gate/merge_gate.hpp>
@@ -5,6 +8,60 @@
 #include <scaluq/util/utility.hpp>
 
 namespace scaluq {
+
+namespace {
+constexpr std::int64_t local_dimension_limit = 4;
+
+bool finite_matrix(const ComplexMatrix& matrix) {
+    return std::all_of(
+        matrix.data(), matrix.data() + matrix.rows() * matrix.cols(), [](auto value) {
+            return std::isfinite(value.real()) && std::isfinite(value.imag());
+        });
+}
+
+template <bool Left>
+void multiply_local_gate(ComplexMatrix& matrix,
+                         const ComplexMatrix& local,
+                         std::uint64_t target_mask,
+                         std::uint64_t control_mask,
+                         std::uint64_t control_value_mask) {
+    const auto dimension = static_cast<std::uint64_t>(matrix.rows());
+    const auto local_dimension = local.rows();
+    const auto skip_mask = target_mask | control_mask;
+    const auto blocks = dimension >> std::popcount(skip_mask);
+    const auto spectator_mask = (dimension - 1) & ~target_mask;
+    std::array<std::uint64_t, local_dimension_limit> offsets;
+    for (std::int64_t i = 0; i < local_dimension; ++i) {
+        offsets[i] = internal::insert_zero_at_mask_positions(i, spectator_mask);
+    }
+
+    for (std::uint64_t block = 0; block < blocks; ++block) {
+        const auto basis =
+            internal::insert_zero_at_mask_positions(block, skip_mask) | control_value_mask;
+        for (std::int64_t axis = 0; axis < matrix.rows(); ++axis) {
+            auto entry = [&](std::int64_t i) -> StdComplex& {
+                if constexpr (Left)
+                    return matrix(basis | offsets[i], axis);
+                else
+                    return matrix(axis, basis | offsets[i]);
+            };
+            // Preserve the whole row or column block before overwriting any of it.
+            std::array<StdComplex, local_dimension_limit> input;
+            for (std::int64_t i = 0; i < local_dimension; ++i) input[i] = entry(i);
+            for (std::int64_t i = 0; i < local_dimension; ++i) {
+                StdComplex sum{};
+                for (std::int64_t j = 0; j < local_dimension; ++j) {
+                    if constexpr (Left)
+                        sum += local(i, j) * input[j];
+                    else
+                        sum += input[j] * local(j, i);
+                }
+                entry(i) = sum;
+            }
+        }
+    }
+}
+}  // namespace
 
 template <Precision Prec, ExecutionSpace Space>
 std::pair<Gate<Prec>, double> merge_gate_dense_matrix(const Gate<Prec>& gate1,
@@ -19,17 +76,45 @@ std::pair<Gate<Prec>, double> merge_gate_dense_matrix(const Gate<Prec>& gate1,
         (gate1->operand_qubit_mask() | gate2->operand_qubit_mask()) & ~common_control_mask;
     auto merged_operand_vector = internal::mask_to_vector(merged_operand_mask);
 
-    auto matrix1 = internal::get_expanded_matrix(gate1->get_matrix(),
-                                                 gate1->target_qubit_list(),
-                                                 gate1->control_qubit_mask() & ~common_control_mask,
-                                                 gate1->control_value_mask() & ~common_control_mask,
-                                                 merged_operand_vector);
-    auto matrix2 = internal::get_expanded_matrix(gate2->get_matrix(),
-                                                 gate2->target_qubit_list(),
-                                                 gate2->control_qubit_mask() & ~common_control_mask,
-                                                 gate2->control_value_mask() & ~common_control_mask,
-                                                 merged_operand_vector);
-    auto matrix = matrix2 * matrix1;
+    const auto local1 = gate1->get_matrix();
+    const auto local2 = gate2->get_matrix();
+    const auto expand = [&](const Gate<Prec>& op, const ComplexMatrix& local) {
+        return internal::get_expanded_matrix(local,
+                                             op->target_qubit_list(),
+                                             op->control_qubit_mask() & ~common_control_mask,
+                                             op->control_value_mask() & ~common_control_mask,
+                                             merged_operand_vector);
+    };
+    const auto matrix = [&]() -> ComplexMatrix {
+        const bool first_is_smaller = local1.rows() < local2.rows();
+        const auto& small = first_is_smaller ? local1 : local2;
+        if (merged_operand_vector.size() < 4 || small.rows() > local_dimension_limit ||
+            !finite_matrix(local1) || !finite_matrix(local2)) {
+            return expand(gate2, local2) * expand(gate1, local1);
+        }
+
+        // Embed only the larger gate. The smaller gate couples a few entries at a time,
+        // and acts as identity outside its controls.
+        const auto& op = first_is_smaller ? gate1 : gate2;
+        const auto local_mask = [&](std::uint64_t global_mask) {
+            std::uint64_t mask = 0;
+            for (std::size_t i = 0; i < merged_operand_vector.size(); ++i) {
+                mask |= ((global_mask >> merged_operand_vector[i]) & 1ULL) << i;
+            }
+            return mask;
+        };
+        const auto targets = local_mask(op->target_qubit_mask());
+        const auto controls = local_mask(op->control_qubit_mask() & ~common_control_mask);
+        const auto values = local_mask(op->control_value_mask()) & controls;
+        if (first_is_smaller) {
+            auto result = expand(gate2, local2);
+            multiply_local_gate<false>(result, small, targets, controls, values);
+            return result;
+        }
+        auto result = expand(gate1, local1);
+        multiply_local_gate<true>(result, small, targets, controls, values);
+        return result;
+    }();
     return {gate::DenseMatrix<Prec, Space>(
                 merged_operand_vector,
                 matrix,

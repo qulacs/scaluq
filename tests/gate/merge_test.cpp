@@ -194,3 +194,36 @@ TYPED_TEST(MergeGateTest, MergeGate) {
     constexpr ExecutionSpace Space = TestFixture::Space;
     merge_gate_test<Prec, Space>();
 }
+
+TYPED_TEST(MergeGateTest, LocalGateOnEitherSideOfControlledDenseMatrix) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    const auto fourier = [](int dimension) {
+        ComplexMatrix matrix(dimension, dimension);
+        for (int i = 0; i < dimension; ++i) {
+            for (int j = 0; j < dimension; ++j) {
+                matrix(i, j) = std::polar(1. / std::sqrt(dimension),
+                                          2 * std::numbers::pi * i * j / dimension + .13 * j);
+            }
+        }
+        return matrix;
+    };
+    const auto large = gate::DenseMatrix<P, S>({5, 0, 3, 2}, fourier(16), {8, 1}, {1, 0});
+    const auto small = gate::DenseMatrix<P, S>({6, 2}, fourier(4), {8, 4, 1}, {1, 0, 1});
+    const auto input = StateVector<P, S>::Haar_random_state(9, 42);
+    for (bool small_first : {false, true}) {
+        const auto& first = small_first ? small : large;
+        const auto& second = small_first ? large : small;
+        auto expected = input.copy();
+        first->update_quantum_state(expected);
+        second->update_quantum_state(expected);
+
+        const auto [merged, phase] = merge_gate<P, S>(first, second);
+        EXPECT_EQ(merged->control_qubit_mask(), 1ULL << 8);
+        EXPECT_EQ(merged->control_value_mask(), 1ULL << 8);
+        auto actual = input.copy();
+        merged->update_quantum_state(actual);
+        actual.multiply_coef(std::polar(1., phase));
+        EXPECT_TRUE(same_state(expected, actual));
+    }
+}
