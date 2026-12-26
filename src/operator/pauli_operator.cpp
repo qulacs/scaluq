@@ -175,39 +175,38 @@ std::vector<StdComplex> PauliOperator<Prec>::get_expectation_value(
     const StateVectorBatched<Prec, Space>& states) const {
     check_qubit_count(states.n_qubits());
 
-    using AccumComplex = Kokkos::complex<double>;
+    using Accum = internal::DeviceReductionFloat<Space>;
+    using AccumComplex = Kokkos::complex<Accum>;
     std::uint64_t bit_flip_mask = _bit_flip_mask;
     std::uint64_t phase_flip_mask = _phase_flip_mask;
     const std::uint64_t dim = states.dim();
     if (bit_flip_mask == 0) {
-        Kokkos::View<Kokkos::complex<double>*, internal::SpaceType<Space>> results(
-            "results", states.batch_size());
+        Kokkos::View<AccumComplex*, internal::SpaceType<Space>> results("results",
+                                                                        states.batch_size());
         Kokkos::parallel_for(
             "get_expectation_value",
             Kokkos::TeamPolicy(internal::SpaceType<Space>(), states.batch_size(), Kokkos::AUTO),
             KOKKOS_CLASS_LAMBDA(
                 const typename Kokkos::TeamPolicy<internal::SpaceType<Space>>::member_type& team) {
-                double res{0.0f};
+                Accum res{0.0f};
                 std::uint64_t batch_id = team.league_rank();
                 Kokkos::parallel_reduce(
                     Kokkos::TeamThreadRange(team, dim),
-                    [&](std::uint64_t state_idx, double& sum) {
+                    [&](std::uint64_t state_idx, Accum& sum) {
                         FloatType tmp = internal::squared_norm(states._raw(batch_id, state_idx));
                         if (Kokkos::popcount(state_idx & phase_flip_mask) & 1) tmp = -tmp;
-                        sum += static_cast<double>(tmp);
+                        sum += static_cast<Accum>(tmp);
                     },
                     res);
                 Kokkos::single(Kokkos::PerTeam(team), [&]() {
-                    AccumComplex cres = internal::to_complex_double(_coef) * res;
-                    results(batch_id) = Kokkos::complex<double>(cres.real(), cres.imag());
+                    AccumComplex cres = internal::to_reduction_complex<Accum>(_coef) * res;
+                    results(batch_id) = cres;
                 });
             });
-        auto results_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), results);
-        return std::vector<StdComplex>(results_h.data(), results_h.data() + results_h.size());
+        return internal::complex_view_to_std_vector(results);
     }
 
-    Kokkos::View<Kokkos::complex<double>*, internal::SpaceType<Space>> results("results",
-                                                                               states.batch_size());
+    Kokkos::View<AccumComplex*, internal::SpaceType<Space>> results("results", states.batch_size());
     std::uint64_t pivot = std::bit_width(bit_flip_mask) - 1;
     std::uint64_t global_phase_90rot_count = std::popcount(bit_flip_mask & phase_flip_mask);
     ComplexType global_phase = internal::PHASE_90ROT<Prec>()[global_phase_90rot_count % 4];
@@ -216,11 +215,11 @@ std::vector<StdComplex> PauliOperator<Prec>::get_expectation_value(
         Kokkos::TeamPolicy(internal::SpaceType<Space>(), states.batch_size(), Kokkos::AUTO),
         KOKKOS_CLASS_LAMBDA(
             const typename Kokkos::TeamPolicy<internal::SpaceType<Space>>::member_type& team) {
-            double res{0.0f};
+            Accum res{0.0f};
             std::uint64_t batch_id = team.league_rank();
             Kokkos::parallel_reduce(
                 Kokkos::TeamThreadRange(team, dim >> 1),
-                [&](std::uint64_t state_idx, double& sum) {
+                [&](std::uint64_t state_idx, Accum& sum) {
                     std::uint64_t basis_0 = internal::insert_zero_to_basis_index(state_idx, pivot);
                     std::uint64_t basis_1 = basis_0 ^ bit_flip_mask;
                     FloatType tmp = scaluq::internal::real(
@@ -228,16 +227,15 @@ std::vector<StdComplex> PauliOperator<Prec>::get_expectation_value(
                         scaluq::internal::conj(states._raw(batch_id, basis_1)) * global_phase *
                         FloatType{2.0f});
                     if (Kokkos::popcount(basis_0 & phase_flip_mask) & 1) tmp = -tmp;
-                    sum += static_cast<double>(tmp);
+                    sum += static_cast<Accum>(tmp);
                 },
                 res);
             Kokkos::single(Kokkos::PerTeam(team), [&]() {
-                AccumComplex cres = internal::to_complex_double(_coef) * res;
-                results(batch_id) = Kokkos::complex<double>(cres.real(), cres.imag());
+                AccumComplex cres = internal::to_reduction_complex<Accum>(_coef) * res;
+                results(batch_id) = cres;
             });
         });
-    auto results_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), results);
-    return std::vector<StdComplex>(results_h.data(), results_h.data() + results_h.size());
+    return internal::complex_view_to_std_vector(results);
 }
 
 template <Precision Prec>
@@ -304,14 +302,15 @@ std::vector<StdComplex> PauliOperator<Prec>::get_transition_amplitude(
         throw std::invalid_argument(
             "Transition amplitude state dimensions and batch sizes must match.");
     }
-    using AccumComplex = Kokkos::complex<double>;
+    using Accum = internal::DeviceReductionFloat<Space>;
+    using AccumComplex = Kokkos::complex<Accum>;
     const auto bit_flip_mask = _bit_flip_mask;
     const auto phase_flip_mask = _phase_flip_mask;
     const auto pivot = bit_flip_mask ? std::bit_width(bit_flip_mask) - 1 : 0;
     const auto rotation = std::popcount(bit_flip_mask & phase_flip_mask);
     const auto phase = internal::PHASE_90ROT<Prec>()[rotation % 4];
-    Kokkos::View<Kokkos::complex<double>*, internal::SpaceType<Space>> results(
-        "transition_amplitudes", states_bra.batch_size());
+    Kokkos::View<AccumComplex*, internal::SpaceType<Space>> results("transition_amplitudes",
+                                                                    states_bra.batch_size());
     Kokkos::parallel_for(
         "get_transition_amplitude",
         Kokkos::TeamPolicy<internal::SpaceType<Space>>(
@@ -328,7 +327,7 @@ std::vector<StdComplex> PauliOperator<Prec>::get_transition_amplitude(
                         auto value =
                             internal::conj(states_bra._raw(batch, i)) * states_ket._raw(batch, i);
                         if (Kokkos::popcount(i & phase_flip_mask) & 1) value = -value;
-                        sum += internal::to_complex_double(value);
+                        sum += internal::to_reduction_complex<Accum>(value);
                     } else {
                         const auto basis0 = internal::insert_zero_to_basis_index(i, pivot);
                         const auto basis1 = basis0 ^ bit_flip_mask;
@@ -338,21 +337,17 @@ std::vector<StdComplex> PauliOperator<Prec>::get_transition_amplitude(
                                       states_ket._raw(batch, basis1) * phase;
                         if (Kokkos::popcount(basis0 & phase_flip_mask) & 1) value0 = -value0;
                         if (Kokkos::popcount(basis1 & phase_flip_mask) & 1) value1 = -value1;
-                        sum += internal::to_complex_double(value0);
-                        sum += internal::to_complex_double(value1);
+                        sum += internal::to_reduction_complex<Accum>(value0);
+                        sum += internal::to_reduction_complex<Accum>(value1);
                     }
                 },
                 internal::Sum<AccumComplex, Space>(result));
             Kokkos::single(Kokkos::PerTeam(team), [&] {
-                const auto value = internal::to_complex_double(_coef) * result;
-                results(batch) = Kokkos::complex<double>(value.real(), value.imag());
+                const auto value = internal::to_reduction_complex<Accum>(_coef) * result;
+                results(batch) = value;
             });
         });
-    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), results);
-    std::vector<StdComplex> output(host.size());
-    for (std::size_t i = 0; i < output.size(); ++i)
-        output[i] = StdComplex(host(i).real(), host(i).imag());
-    return output;
+    return internal::complex_view_to_std_vector(results);
 }
 
 template StdComplex PauliOperator<internal::Prec>::get_expectation_value(

@@ -96,15 +96,17 @@ StdComplex GroupedPauliOperator<Prec, Space>::get_transition_amplitude(
     auto ng = n_groups();
     if (ng == 0) return StdComplex(0.);
     auto weights = _weights;
-    Kokkos::complex<double> result{};
+    using Accum = internal::DeviceReductionFloat<Space>;
+    using AccumComplex = Kokkos::complex<Accum>;
+    AccumComplex result{};
     Kokkos::parallel_reduce(
         "GroupedPauliOperator::transition",
         Kokkos::RangePolicy<Exec>(0, _dim),
-        KOKKOS_LAMBDA(std::uint64_t b, Kokkos::complex<double>& sum) {
+        KOKKOS_LAMBDA(std::uint64_t b, AccumComplex& sum) {
             for (std::uint64_t g = 0; g < ng; ++g) {
                 const Complex term = internal::conj(bra.at_unsafe(b ^ weights.groups(g).x)) *
                                      weights.get(g, b) * ket.at_unsafe(b);
-                sum += internal::to_complex_double(term);
+                sum += internal::to_reduction_complex<Accum>(term);
             }
         },
         result);

@@ -3,6 +3,9 @@ foreach(LIBRARY IN LISTS SCALUQ_LIBRARIES)
         Kokkos::kokkos
         nlohmann_json::nlohmann_json
     )
+    if(SCALUQ_USE_INSTALLED_KOKKOS)
+        target_link_libraries(${LIBRARY} PUBLIC Eigen3::Eigen)
+    endif()
     target_include_directories(${LIBRARY} PRIVATE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
     target_include_directories(${LIBRARY} PRIVATE ${eigen_SOURCE_DIR})
     if(SCALUQ_STATIC_ANALYSIS)
@@ -67,6 +70,19 @@ if(SCALUQ_USE_SYCL AND SCALUQ_FLOAT16 AND CMAKE_CXX_COMPILER_ID STREQUAL "IntelL
         "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,scaluq_default_f16>>:-O1>")
 endif()
 
-install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/scaluq DESTINATION include/scaluq)
-install(TARGETS scaluq ${SCALUQ_LIBRARIES} kokkos kokkoscore kokkoscontainers kokkosalgorithms kokkossimd nlohmann_json EXPORT scaluqTargets LIBRARY DESTINATION lib PUBLIC_HEADER DESTINATION include)
-install(EXPORT scaluqTargets FILE scaluq-config.cmake DESTINATION share/cmake/scaluq/ NAMESPACE scaluq::)
+if(SCALUQ_USE_INSTALLED_KOKKOS)
+    include(CMakePackageConfigHelpers)
+    set(package_destination share/cmake/scaluq)
+    configure_package_config_file(${PROJECT_SOURCE_DIR}/cmake/scaluq-config.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/scaluq-config.cmake
+        INSTALL_DESTINATION ${package_destination})
+    install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/scaluq DESTINATION include)
+    install(TARGETS scaluq ${SCALUQ_LIBRARIES} EXPORT scaluqTargets
+        INCLUDES DESTINATION include)
+    install(EXPORT scaluqTargets DESTINATION ${package_destination} NAMESPACE scaluq::)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/scaluq-config.cmake DESTINATION ${package_destination})
+else()
+    install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/scaluq DESTINATION include/scaluq)
+    install(TARGETS scaluq ${SCALUQ_LIBRARIES} kokkos kokkoscore kokkoscontainers kokkosalgorithms kokkossimd nlohmann_json EXPORT scaluqTargets LIBRARY DESTINATION lib PUBLIC_HEADER DESTINATION include)
+    install(EXPORT scaluqTargets FILE scaluq-config.cmake DESTINATION share/cmake/scaluq/ NAMESPACE scaluq::)
+endif()
