@@ -6,6 +6,7 @@
 #include <scaluq/gate/merge_gate.hpp>
 #include <scaluq/prec_space.hpp>
 #include <scaluq/util/utility.hpp>
+#include <utility>
 
 namespace scaluq {
 
@@ -76,21 +77,26 @@ std::pair<Gate<Prec>, double> merge_gate_dense_matrix(const Gate<Prec>& gate1,
         (gate1->operand_qubit_mask() | gate2->operand_qubit_mask()) & ~common_control_mask;
     auto merged_operand_vector = internal::mask_to_vector(merged_operand_mask);
 
-    const auto local1 = gate1->get_matrix();
-    const auto local2 = gate2->get_matrix();
-    const auto expand = [&](const Gate<Prec>& op, const ComplexMatrix& local) {
+    const auto expand = [&](const Gate<Prec>& op, ComplexMatrix local) {
+        const auto targets = op->target_qubit_list();
+        const auto controls = op->control_qubit_mask() & ~common_control_mask;
+        if (controls == 0 && targets == merged_operand_vector) return local;
         return internal::get_expanded_matrix(local,
-                                             op->target_qubit_list(),
-                                             op->control_qubit_mask() & ~common_control_mask,
+                                             targets,
+                                             controls,
                                              op->control_value_mask() & ~common_control_mask,
                                              merged_operand_vector);
     };
     const auto matrix = [&]() -> ComplexMatrix {
+        auto local1 = gate1->get_matrix();
+        auto local2 = gate2->get_matrix();
         const bool first_is_smaller = local1.rows() < local2.rows();
         const auto& small = first_is_smaller ? local1 : local2;
         if (merged_operand_vector.size() < 4 || small.rows() > local_dimension_limit ||
             !finite_matrix(local1) || !finite_matrix(local2)) {
-            return expand(gate2, local2) * expand(gate1, local1);
+            const auto first = expand(gate1, std::move(local1));
+            const auto second = expand(gate2, std::move(local2));
+            return second * first;
         }
 
         // Embed only the larger gate. The smaller gate couples a few entries at a time,
@@ -107,11 +113,11 @@ std::pair<Gate<Prec>, double> merge_gate_dense_matrix(const Gate<Prec>& gate1,
         const auto controls = local_mask(op->control_qubit_mask() & ~common_control_mask);
         const auto values = local_mask(op->control_value_mask()) & controls;
         if (first_is_smaller) {
-            auto result = expand(gate2, local2);
+            auto result = expand(gate2, std::move(local2));
             multiply_local_gate<false>(result, small, targets, controls, values);
             return result;
         }
-        auto result = expand(gate1, local1);
+        auto result = expand(gate1, std::move(local1));
         multiply_local_gate<true>(result, small, targets, controls, values);
         return result;
     }();

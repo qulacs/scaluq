@@ -209,21 +209,25 @@ TYPED_TEST(MergeGateTest, LocalGateOnEitherSideOfControlledDenseMatrix) {
         return matrix;
     };
     const auto large = gate::DenseMatrix<P, S>({5, 0, 3, 2}, fourier(16), {8, 1}, {1, 0});
-    const auto small = gate::DenseMatrix<P, S>({6, 2}, fourier(4), {8, 4, 1}, {1, 0, 1});
     const auto input = StateVector<P, S>::Haar_random_state(9, 42);
-    for (bool small_first : {false, true}) {
-        const auto& first = small_first ? small : large;
-        const auto& second = small_first ? large : small;
-        auto expected = input.copy();
-        first->update_quantum_state(expected);
-        second->update_quantum_state(expected);
+    constexpr double tolerance = P == Precision::F16 ? 1e-3 : P == Precision::BF16 ? 1e-2 : eps<P>;
+    // Control 1 selects disjoint sectors. Control 3 is a target of large, so order matters.
+    for (std::uint64_t control : {1ULL, 3ULL}) {
+        const auto small = gate::DenseMatrix<P, S>({6, 2}, fourier(4), {8, 4, control}, {1, 0, 1});
+        for (bool small_first : {false, true}) {
+            const auto& first = small_first ? small : large;
+            const auto& second = small_first ? large : small;
+            auto expected = input.copy();
+            first->update_quantum_state(expected);
+            second->update_quantum_state(expected);
 
-        const auto [merged, phase] = merge_gate<P, S>(first, second);
-        EXPECT_EQ(merged->control_qubit_mask(), 1ULL << 8);
-        EXPECT_EQ(merged->control_value_mask(), 1ULL << 8);
-        auto actual = input.copy();
-        merged->update_quantum_state(actual);
-        actual.multiply_coef(std::polar(1., phase));
-        EXPECT_TRUE(same_state(expected, actual));
+            const auto [merged, phase] = merge_gate<P, S>(first, second);
+            EXPECT_EQ(merged->control_qubit_mask(), 1ULL << 8);
+            EXPECT_EQ(merged->control_value_mask(), 1ULL << 8);
+            auto actual = input.copy();
+            merged->update_quantum_state(actual);
+            actual.multiply_coef(std::polar(1., phase));
+            EXPECT_TRUE(same_state(expected, actual, tolerance));
+        }
     }
 }
