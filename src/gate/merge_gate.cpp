@@ -1,3 +1,4 @@
+#include <array>
 #include <scaluq/constant.hpp>
 #include <scaluq/gate/gate_factory.hpp>
 #include <scaluq/gate/merge_gate.hpp>
@@ -5,47 +6,8 @@
 #include <scaluq/util/utility.hpp>
 
 namespace scaluq {
-
-template <Precision Prec, ExecutionSpace Space>
-std::pair<Gate<Prec>, double> merge_gate_dense_matrix(const Gate<Prec>& gate1,
-                                                      const Gate<Prec>& gate2) {
-    // 1. 制御ビットが一致する箇所のビットを立てる
-    auto common_control_mask = gate1->control_qubit_mask() & gate2->control_qubit_mask();
-    // 2. かつ，制御ビットの値も一致する箇所のみビットを立てる
-    common_control_mask &= ~(gate1->control_value_mask() ^ gate2->control_value_mask());
-    auto common_control_value_mask = common_control_mask & gate1->control_value_mask();
-    // 3. 制御ビットが共通しない操作ビットが合成後の操作ビット
-    auto merged_operand_mask =
-        (gate1->operand_qubit_mask() | gate2->operand_qubit_mask()) & ~common_control_mask;
-    auto merged_operand_vector = internal::mask_to_vector(merged_operand_mask);
-
-    auto matrix1 = internal::get_expanded_matrix(gate1->get_matrix(),
-                                                 gate1->target_qubit_list(),
-                                                 gate1->control_qubit_mask() & ~common_control_mask,
-                                                 gate1->control_value_mask() & ~common_control_mask,
-                                                 merged_operand_vector);
-    auto matrix2 = internal::get_expanded_matrix(gate2->get_matrix(),
-                                                 gate2->target_qubit_list(),
-                                                 gate2->control_qubit_mask() & ~common_control_mask,
-                                                 gate2->control_value_mask() & ~common_control_mask,
-                                                 merged_operand_vector);
-    auto matrix = matrix2 * matrix1;
-    return {gate::DenseMatrix<Prec, Space>(
-                merged_operand_vector,
-                matrix,
-                internal::mask_to_vector(common_control_mask),
-                internal::mask_to_vector(common_control_mask, common_control_value_mask)),
-            0.};
-}
-
-template <>
-std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Space>(
-    const Gate<internal::Prec>& gate1, const Gate<internal::Prec>& gate2) {
-    constexpr double eps = 1e-12;
-
-    GateType gate_type1 = gate1.gate_type();
-    GateType gate_type2 = gate2.gate_type();
-
+namespace {
+void check_merge_types(GateType gate_type1, GateType gate_type2) {
     if (gate_type1 == GateType::Probabilistic || gate_type2 == GateType::Probabilistic) {
         throw std::runtime_error(
             "merge_gate(const Gate<Prec>&, const Gate<Prec>&): "
@@ -56,9 +18,114 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
             "merge_gate(const Gate<Prec>&, const Gate<Prec>&): "
             "PermutationGate is not supported.");
     }
+}
+}  // namespace
 
-    if (gate_type1 == GateType::I) return {gate2, 0.};
-    if (gate_type2 == GateType::I) return {gate1, 0.};
+template <>
+Gate<internal::Prec> internal::merge_gates_dense<internal::Prec, internal::Space>(
+    std::span<const Gate<internal::Prec>> gates) {
+    if (gates.size() == 1) return gates.front();
+    std::uint64_t operands_mask = 0;
+    std::uint64_t common_control_mask = 0;
+    std::uint64_t common_control_value_mask = 0;
+    for (std::size_t i = 0; i < gates.size(); ++i) {
+        check_merge_types(gates[i].gate_type(), GateType::I);
+        const auto ctrl = gates[i]->control_qubit_mask();
+        const auto val = gates[i]->control_value_mask() & ctrl;
+        operands_mask |= gates[i]->operand_qubit_mask();
+        if (i == 0) {
+            common_control_mask = ctrl;
+            common_control_value_mask = val;
+        } else {
+            common_control_mask &= ctrl & ~(common_control_value_mask ^ val);
+            common_control_value_mask &= common_control_mask;
+        }
+    }
+    const auto operand_mask = operands_mask & ~common_control_mask;
+    auto operands = mask_to_vector(operand_mask);
+    const auto dim = 1ULL << operands.size();
+    ComplexMatrix matrix;
+    for (std::size_t i = 0; i < gates.size();) {
+        const auto targets = extract_bits_at_mask(gates[i]->target_qubit_mask(), operand_mask);
+        const auto controls = extract_bits_at_mask(
+            gates[i]->control_qubit_mask() & ~common_control_mask, operand_mask);
+        const auto values =
+            extract_bits_at_mask(gates[i]->control_value_mask(), operand_mask) & controls;
+        auto local = gates[i]->get_matrix();
+        for (++i; i < gates.size(); ++i) {
+            const auto next_targets =
+                extract_bits_at_mask(gates[i]->target_qubit_mask(), operand_mask);
+            const auto next_controls = extract_bits_at_mask(
+                gates[i]->control_qubit_mask() & ~common_control_mask, operand_mask);
+            const auto next_values =
+                extract_bits_at_mask(gates[i]->control_value_mask(), operand_mask) & next_controls;
+            if (next_targets != targets || next_controls != controls || next_values != values)
+                break;
+            local = (gates[i]->get_matrix() * local).eval();
+        }
+        if (matrix.rows() == 0) {
+            if (targets == dim - 1 && controls == 0) {
+                matrix = std::move(local);
+                continue;
+            }
+            matrix = ComplexMatrix::Identity(dim, dim);
+        }
+        const std::uint64_t local_dim = local.rows();
+        const auto free_mask = (dim - 1) & ~(targets | controls);
+        // Subtracting the mask carries into the next selected bit, enumerating subsets in order.
+        std::vector<std::uint64_t> offsets(local_dim);
+        std::uint64_t off = 0;
+        for (auto& offset : offsets) {
+            offset = off;
+            off = (off - targets) & targets;
+        }
+        // Rows updated in ascending order only overwrite entries referenced by the strict lower
+        // triangle, so save only the minimal prefix needed.
+        std::uint64_t saved = 0;
+        for (std::uint64_t r = 0; r < local_dim; ++r)
+            for (auto c = saved; c < r; ++c)
+                if (local(r, c) != StdComplex{}) saved = c + 1;
+        ComplexMatrix input(saved, dim);
+        std::uint64_t sub = 0;
+        do {
+            const auto basis = sub | values;
+            for (std::uint64_t r = 0; r < local_dim; ++r) {
+                auto row = matrix.row(basis | offsets[r]);
+                if (r < saved) input.row(r) = row;
+                if (const auto diag = local(r, r); diag != StdComplex{})
+                    row *= diag;
+                else
+                    row.setZero();
+                for (std::uint64_t c = 0; c < r; ++c)
+                    if (const auto w = local(r, c); w != StdComplex{}) row += w * input.row(c);
+                for (std::uint64_t c = r + 1; c < local_dim; ++c)
+                    if (const auto w = local(r, c); w != StdComplex{})
+                        row += w * matrix.row(basis | offsets[c]);
+            }
+            sub = (sub - free_mask) & free_mask;
+        } while (sub);
+    }
+    return gate::DenseMatrix<internal::Prec, internal::Space>(
+        operands,
+        matrix,
+        mask_to_vector(common_control_mask),
+        mask_to_vector(common_control_mask, common_control_value_mask));
+}
+
+template <>
+std::optional<std::pair<Gate<internal::Prec>, double>>
+internal::try_merge_gate_special_case<internal::Prec, internal::Space>(
+    const Gate<internal::Prec>& gate1, const Gate<internal::Prec>& gate2) {
+    using Merged = std::pair<Gate<internal::Prec>, double>;
+    constexpr double eps = 1e-12;
+
+    GateType gate_type1 = gate1.gate_type();
+    GateType gate_type2 = gate2.gate_type();
+
+    check_merge_types(gate_type1, gate_type2);
+
+    if (gate_type1 == GateType::I) return Merged{gate2, 0.};
+    if (gate_type2 == GateType::I) return Merged{gate1, 0.};
 
     auto gate1_control_mask = gate1->control_qubit_mask();
     auto gate2_control_mask = gate2->control_qubit_mask();
@@ -67,20 +134,20 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
     auto gate2_control_value_mask = gate2->control_value_mask();
 
     if (gate_type1 == GateType::GlobalPhase && gate1_control_mask == 0)
-        return {gate2, GlobalPhaseGate<internal::Prec>(gate1)->phase()};
+        return Merged{gate2, GlobalPhaseGate<internal::Prec>(gate1)->phase()};
     if (gate_type2 == GateType::GlobalPhase && gate2_control_mask == 0)
-        return {gate1, GlobalPhaseGate<internal::Prec>(gate2)->phase()};
+        return Merged{gate1, GlobalPhaseGate<internal::Prec>(gate2)->phase()};
 
     // 制御ビットとその値がすべて一致しないとき，密行列に直してから合成
     if (!(gate1_control_mask == gate2_control_mask &&
           gate1_control_value_mask == gate2_control_value_mask))
-        return merge_gate_dense_matrix<internal::Prec, internal::Space>(gate1, gate2);
+        return std::nullopt;
     auto control_qubit_list = gate1->control_qubit_list();
     auto control_value_list = gate1->control_value_list();
 
     // Special case: Zero qubit
     if (gate_type1 == GateType::GlobalPhase && gate_type2 == GateType::GlobalPhase) {
-        return {
+        return Merged{
             gate::GlobalPhase<internal::Prec>(GlobalPhaseGate<internal::Prec>(gate1)->phase() +
                                                   GlobalPhaseGate<internal::Prec>(gate2)->phase(),
                                               control_qubit_list,
@@ -104,52 +171,52 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
         std::uint64_t target1 = gate1->target_qubit_list()[0];
         std::uint64_t target2 = gate2->target_qubit_list()[0];
         if (target1 == target2) {
-            if (pauli_id1 == pauli_id2) return {gate::I<internal::Prec>(), 0.};
+            if (pauli_id1 == pauli_id2) return Merged{gate::I<internal::Prec>(), 0.};
             if (pauli_id1 == 1) {
                 if (pauli_id2 == 2) {
                     if (gate1_control_mask == 0) {
-                        return {gate::Z<internal::Prec>(
-                                    target1, control_qubit_list, control_value_list),
-                                -Kokkos::numbers::pi / 2};
+                        return Merged{gate::Z<internal::Prec>(
+                                          target1, control_qubit_list, control_value_list),
+                                      -Kokkos::numbers::pi / 2};
                     }
                 }
                 if (pauli_id2 == 3) {
                     if (gate1_control_mask == 0) {
-                        return {gate::Y<internal::Prec>(
-                                    target1, control_qubit_list, control_value_list),
-                                Kokkos::numbers::pi / 2};
+                        return Merged{gate::Y<internal::Prec>(
+                                          target1, control_qubit_list, control_value_list),
+                                      Kokkos::numbers::pi / 2};
                     }
                 }
             }
             if (pauli_id1 == 2) {
                 if (pauli_id2 == 3) {
                     if (gate1_control_mask == 0) {
-                        return {gate::X<internal::Prec>(
-                                    target1, control_qubit_list, control_value_list),
-                                -Kokkos::numbers::pi / 2};
+                        return Merged{gate::X<internal::Prec>(
+                                          target1, control_qubit_list, control_value_list),
+                                      -Kokkos::numbers::pi / 2};
                     }
                 }
                 if (pauli_id2 == 1) {
                     if (gate1_control_mask == 0) {
-                        return {gate::Z<internal::Prec>(
-                                    target1, control_qubit_list, control_value_list),
-                                Kokkos::numbers::pi / 2};
+                        return Merged{gate::Z<internal::Prec>(
+                                          target1, control_qubit_list, control_value_list),
+                                      Kokkos::numbers::pi / 2};
                     }
                 }
             }
             if (pauli_id1 == 3) {
                 if (pauli_id2 == 1) {
                     if (gate1_control_mask == 0) {
-                        return {gate::Y<internal::Prec>(
-                                    target1, control_qubit_list, control_value_list),
-                                -Kokkos::numbers::pi / 2};
+                        return Merged{gate::Y<internal::Prec>(
+                                          target1, control_qubit_list, control_value_list),
+                                      -Kokkos::numbers::pi / 2};
                     }
                 }
                 if (pauli_id2 == 2) {
                     if (gate1_control_mask == 0) {
-                        return {gate::X<internal::Prec>(
-                                    target1, control_qubit_list, control_value_list),
-                                Kokkos::numbers::pi / 2};
+                        return Merged{gate::X<internal::Prec>(
+                                          target1, control_qubit_list, control_value_list),
+                                      Kokkos::numbers::pi / 2};
                     }
                 }
             }
@@ -167,7 +234,7 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
                 ? PauliGate<internal::Prec>(gate2)->pauli()
                 : PauliOperator<internal::Prec>(std::vector{gate2->target_qubit_list()[0]},
                                                 std::vector{pauli_id2.value()});
-        return {
+        return Merged{
             gate::Pauli<internal::Prec>(pauli2 * pauli1, control_qubit_list, control_value_list),
             0.};
     }
@@ -205,7 +272,7 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
         std::uint64_t target2 = gate2->target_qubit_list()[0];
         if (target1 == target2) {
             auto g = oct_phase_gate((oct_phase1.value() + oct_phase2.value()) % 8, target1);
-            if (g) return {g.value(), 0.};
+            if (g) return Merged{g.value(), 0.};
         }
     }
     if ((oct_phase1 || gate_type1 == GateType::RZ || gate_type1 == GateType::U1) &&
@@ -226,9 +293,9 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
             double global_phase = global_phase1 + global_phase2;
             if (std::abs(global_phase) < eps) global_phase = 0.;
             if (gate1_control_mask == 0 || global_phase == 0.) {
-                return {gate::U1<internal::Prec>(
-                            target1, phase1 + phase2, control_qubit_list, control_value_list),
-                        global_phase};
+                return Merged{gate::U1<internal::Prec>(
+                                  target1, phase1 + phase2, control_qubit_list, control_value_list),
+                              global_phase};
             }
         }
     }
@@ -260,7 +327,7 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
         std::uint64_t target2 = gate2->target_qubit_list()[0];
         if (target1 == target2) {
             auto g = quad_rx_gate((quad_rx1.value() + quad_rx2.value()) % 4, target1);
-            if (g) return {g.value(), 0.};
+            if (g) return Merged{g.value(), 0.};
         }
     }
     if ((quad_rx1 || gate_type1 == GateType::RX) && (quad_rx2 || gate_type2 == GateType::RX)) {
@@ -276,9 +343,9 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
             double global_phase = global_phase1 + global_phase2;
             if (std::abs(global_phase) < eps) global_phase = 0.;
             if (gate1_control_mask == 0 || global_phase == 0.) {
-                return {gate::RX<internal::Prec>(
-                            target1, angle1 + angle2, control_qubit_list, control_value_list),
-                        global_phase};
+                return Merged{gate::RX<internal::Prec>(
+                                  target1, angle1 + angle2, control_qubit_list, control_value_list),
+                              global_phase};
             }
         }
     }
@@ -310,7 +377,7 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
         std::uint64_t target2 = gate2->target_qubit_list()[0];
         if (target1 == target2) {
             auto g = quad_ry_gate((quad_ry1.value() + quad_ry2.value()) % 4, target1);
-            if (g) return {g.value(), 0.};
+            if (g) return Merged{g.value(), 0.};
         }
     }
     if ((quad_ry1 || gate_type1 == GateType::RY) && (quad_ry2 || gate_type2 == GateType::RY)) {
@@ -326,9 +393,9 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
             double global_phase = global_phase1 + global_phase2;
             if (std::abs(global_phase) < eps) global_phase = 0.;
             if (gate1_control_mask == 0 || global_phase == 0.) {
-                return {gate::RY<internal::Prec>(
-                            target1, angle1 + angle2, control_qubit_list, control_value_list),
-                        global_phase};
+                return Merged{gate::RY<internal::Prec>(
+                                  target1, angle1 + angle2, control_qubit_list, control_value_list),
+                              global_phase};
             }
         }
     }
@@ -336,10 +403,20 @@ std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Spa
     // Special case: Swap duplication
     if (gate_type1 == gate_type2 && gate_type1 == GateType::Swap) {
         if (gate1->target_qubit_mask() == gate2->target_qubit_mask())
-            return {gate::I<internal::Prec>(), 0.};
+            return Merged{gate::I<internal::Prec>(), 0.};
     }
 
     // General case
-    return merge_gate_dense_matrix<internal::Prec, internal::Space>(gate1, gate2);
+    return std::nullopt;
+}
+
+template <>
+std::pair<Gate<internal::Prec>, double> merge_gate<internal::Prec, internal::Space>(
+    const Gate<internal::Prec>& gate1, const Gate<internal::Prec>& gate2) {
+    if (auto result =
+            internal::try_merge_gate_special_case<internal::Prec, internal::Space>(gate1, gate2))
+        return *result;
+    const std::array<Gate<internal::Prec>, 2> gates{gate1, gate2};
+    return {internal::merge_gates_dense<internal::Prec, internal::Space>(gates), 0.};
 }
 }  // namespace scaluq
