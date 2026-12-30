@@ -166,7 +166,7 @@ TYPED_TEST(CircuitOptimizeTest, ControlledDenseBothOrders) {
         ComplexMatrix wide = ComplexMatrix::Identity(1, 1);
         for (std::uint64_t q = 1; q < width; ++q) {
             targets.push_back(width - q);
-            wide = internal::kronecker_product(wide, gate::RY<P>(q, .37 * q)->get_matrix());
+            wide = scaluq::internal::kronecker_product(wide, gate::RY<P>(q, .37 * q)->get_matrix());
         }
         std::vector<Gate<P>> gates{gate::DenseMatrix<P, S>(targets, wide, {0}, {0}),
                                    gate::RZ<P>(1, .23),
