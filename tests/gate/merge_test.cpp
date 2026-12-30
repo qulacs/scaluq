@@ -194,3 +194,14 @@ TYPED_TEST(MergeGateTest, MergeGate) {
     constexpr ExecutionSpace Space = TestFixture::Space;
     merge_gate_test<Prec, Space>();
 }
+
+TYPED_TEST(MergeGateTest, ProjectorZeroRows) {
+    constexpr auto P = TestFixture::Prec;
+    constexpr auto S = TestFixture::Space;
+    for (auto projector : {gate::P0<P>(0), gate::P1<P>(0)}) {
+        auto merged = merge_gate<P, S>(gate::X<P>(1), projector).first;
+        auto expected =
+            internal::kronecker_product(gate::X<P>(1)->get_matrix(), projector->get_matrix());
+        EXPECT_EQ(merged->get_matrix(), expected);
+    }
+}
