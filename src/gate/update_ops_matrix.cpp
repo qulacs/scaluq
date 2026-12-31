@@ -23,7 +23,8 @@ KOKKOS_INLINE_FUNCTION void dense_simd_accumulate(const Matrix<State::prec, Stat
         return Simd::template coefficient<CoefKind::General, LaneTargets>(
             matrix(r + I, c + (I ^ Xor))...);
     }(std::make_index_sequence<1ULL << count>{});
-    sum.fma(coef, input.template permute_complex_lanes_xor<deposit_bits(Xor, LaneTargets)>());
+    const auto value = input.template permute_complex_lanes_xor<deposit_bits(Xor, LaneTargets)>();
+    sum = sum.add(coef, value.native());
     if constexpr (Xor + 1 < (1ULL << count))
         dense_simd_accumulate<LaneTargets, Xor + 1, State>(matrix, r, c, input, sum);
 }
@@ -79,32 +80,19 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
             team.team_barrier();
             Kokkos::parallel_for(
                 Kokkos::TeamThreadRange(team, outer_dim / RowBlock), [&](std::uint64_t row_block) {
-                    Kokkos::Array<typename Simd::DotAcc, RowBlock> sum0{};
-                    auto sum1 = sum0;
+                    Kokkos::Array<typename Simd::DotAcc, RowBlock> sum{};
                     const auto r = row_block * RowBlock;
-                    std::uint64_t c = 0;
-                    for (; c + 1 < outer_dim; c += 2) {
-                        const auto v0 = Simd::load_aligned(input + c * lanes);
-                        const auto v1 = Simd::load_aligned(input + (c + 1) * lanes);
-                        for (std::size_t row = 0; row < RowBlock; ++row) {
-                            dense_simd_accumulate<LaneTargets, 0, State>(
-                                matrix, (r + row) * inner_dim, c * inner_dim, v0, sum0[row]);
-                            dense_simd_accumulate<LaneTargets, 0, State>(
-                                matrix, (r + row) * inner_dim, (c + 1) * inner_dim, v1, sum1[row]);
-                        }
-                    }
-                    if (c < outer_dim) {
+                    for (std::uint64_t c = 0; c < outer_dim; ++c) {
                         const auto value = Simd::load_aligned(input + c * lanes);
                         for (std::size_t row = 0; row < RowBlock; ++row) {
                             dense_simd_accumulate<LaneTargets, 0, State>(
-                                matrix, (r + row) * inner_dim, c * inner_dim, value, sum0[row]);
+                                matrix, (r + row) * inner_dim, c * inner_dim, value, sum[row]);
                         }
                     }
                     for (std::size_t row = 0; row < RowBlock; ++row) {
                         const auto index =
                             basis | insert_zero_at_mask_positions(r + row, outer_mask);
-                        (sum0[row].finish() + sum1[row].finish())
-                            .store_aligned(&state.at_unsafe(index));
+                        sum[row].finish().store_aligned(&state.at_unsafe(index));
                     }
                 });
             team.team_barrier();

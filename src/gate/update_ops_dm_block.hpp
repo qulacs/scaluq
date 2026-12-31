@@ -22,18 +22,6 @@
 
 namespace scaluq::internal {
 
-// Gathers the bits of `value` at the set bits of `mask` into the low bits of the result
-// (software pext); the inverse of deposit_bits.
-inline std::uint64_t extract_bits(std::uint64_t value, std::uint64_t mask) {
-    std::uint64_t result = 0;
-    std::uint64_t out_bit = 1;
-    for (std::uint64_t m = mask; m; m &= m - 1) {
-        if (value & m & (~m + 1)) result |= out_bit;
-        out_bit <<= 1;
-    }
-    return result;
-}
-
 struct DmBlockIndexer {
     std::uint64_t group_mask;
     std::uint64_t control_mask;

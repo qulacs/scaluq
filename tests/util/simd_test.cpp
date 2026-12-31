@@ -256,13 +256,13 @@ TEST(SimdPacketTest, SwapAndAccumulate) {
         const auto c = make_complex<P>(3);
         const auto coef = Packet::template coefficient<General, 0>(c);
         typename Packet::DotAcc acc;
-        acc.fma(coef, load<P>(a));
-        acc.fma(coef, load<P>(b));
+        acc = acc.add(coef, load<P>(a).native());
+        acc = acc.add(coef, load<P>(b).native());
         Values<P> expected;
         for (std::size_t i = 0; i < a.size(); ++i) {
-            expected[i] = c * a[i] + c * b[i] + a[i];
+            expected[i] = c * a[i] + c * b[i];
         }
-        expect_equal<P>(store<P>(acc.finish() + load<P>(a)), expected);
+        expect_equal<P>(store<P>(acc.finish()), expected);
     });
 }
 

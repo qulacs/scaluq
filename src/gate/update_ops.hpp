@@ -33,8 +33,7 @@ template <typename State>
     requires supports_host_simd<State>
 inline bool can_use_gate_simd(std::uint64_t skip_mask, const State& state) {
     constexpr std::size_t complex_lanes = SimdPacket<State::prec>::complex_lanes;
-    const std::uint64_t span = state.dim() >> std::popcount(skip_mask);
-    return span >= complex_lanes && (skip_mask & (complex_lanes - 1)) == 0;
+    return state.dim() >= complex_lanes && (skip_mask & (complex_lanes - 1)) == 0;
 }
 
 template <Precision P, std::size_t N>

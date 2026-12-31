@@ -81,6 +81,19 @@ HWY_INLINE Simd<Scalar> negate_even_lanes(const Simd<Scalar>& value) {
 #endif
 
 namespace scaluq::internal {
+
+// Gathers the bits of `value` at the set bits of `mask` into the low bits of the result
+// (software pext); the inverse of deposit_bits.
+constexpr std::uint64_t extract_bits(std::uint64_t value, std::uint64_t mask) {
+    std::uint64_t result = 0;
+    std::uint64_t out_bit = 1;
+    for (std::uint64_t m = mask; m; m &= m - 1) {
+        if (value & m & (~m + 1)) result |= out_bit;
+        out_bit <<= 1;
+    }
+    return result;
+}
+
 // Join-semilattice under `|`:
 // bit 0: may be zero / non-unit, bit 1: may have nonzero real part, bit 2: may have nonzero imag.
 enum class CoefKind : unsigned {
@@ -216,7 +229,6 @@ public:
     static constexpr std::size_t scalar_lanes = simd_ops::lanes<Scalar>;
     static constexpr std::size_t complex_lanes = scalar_lanes / 2;
     using Component = Simd;
-    using Coef = Coefficient<CoefKind::General, Simd>;
 
     template <CoefKind Kind, std::uint64_t LaneMask>
     static HWY_INLINE Coefficient<Kind, Simd> coefficient(const auto&... entries) {
@@ -242,9 +254,7 @@ public:
                     constexpr auto indices = [] {
                         std::array<std::size_t, scalar_lanes> result{};
                         for (std::size_t i = 0; i < scalar_lanes; ++i) {
-                            std::size_t bit = 1;
-                            for (auto m = LaneMask; m; m &= m - 1, bit <<= 1)
-                                if ((i / 2) & (m & -m)) result[i] |= bit;
+                            result[i] = extract_bits(i / 2, LaneMask);
                         }
                         return result;
                     }();
@@ -263,7 +273,8 @@ public:
     // precision earlier than forming each complex product first.
     template <bool HasRe, bool HasIm>
     struct Dot {
-        Simd re, im;
+        Simd re = HasRe ? hn::Zero(Tag{}) : Simd{};
+        Simd im = HasIm ? hn::Zero(Tag{}) : Simd{};
 
         template <bool HasSum>
         static HWY_INLINE Simd accumulate(Simd coefficient, Simd value, Simd sum) {
@@ -300,17 +311,7 @@ public:
         }
     };
 
-    class DotAcc {
-        Dot<true, true> _sum;
-
-    public:
-        DotAcc() : _sum{hn::Zero(Tag{}), hn::Zero(Tag{})} {}
-
-        HWY_INLINE void fma(const Coef& coef, const SimdPacket& value) {
-            _sum = _sum.add(coef, value._data);
-        }
-        HWY_INLINE SimdPacket finish() const { return _sum.finish(); }
-    };
+    using DotAcc = Dot<true, true>;
 
     explicit SimdPacket(const Simd& data) : _data(data) {}
 
@@ -348,7 +349,7 @@ public:
             static constexpr auto mask = Mask * (2 * sizeof(Scalar) / sizeof(Pair));
             const auto v = hn::BitCast(pairs, _data);
             const auto shuffled = [&] {
-                if constexpr (mask == 1 && sizeof(Scalar) == 4)
+                if constexpr (mask == 1)
                     // Keep floating-point shuffles adjacent so GCC folds the Y rotation.
                     return hn::BitCast(pairs, hn::Shuffle1032(_data));
                 else if constexpr (mask == 3) {
@@ -371,10 +372,6 @@ public:
             }();
             return SimdPacket(hn::BitCast(Tag{}, shuffled));
         }
-    }
-
-    friend SimdPacket operator+(const SimdPacket& lhs, const SimdPacket& rhs) {
-        return SimdPacket(hn::Add(lhs._data, rhs._data));
     }
 };
 
