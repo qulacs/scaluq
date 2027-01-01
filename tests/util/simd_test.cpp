@@ -19,6 +19,8 @@ template <scaluq::Precision P>
 void check_scalar_packet() {
     using namespace scaluq::internal;
     using C = Complex<P>;
+    static_assert(sizeof(C) == 2 * sizeof(Float<P>));
+    static_assert(alignof(C) == 2 * sizeof(Float<P>));
     using Packet = ScalarPacket<P>;
     using Rows = MatrixRows<2, One, Zero, Imag, Real>;
     C x(2, -3), y(1, 4);

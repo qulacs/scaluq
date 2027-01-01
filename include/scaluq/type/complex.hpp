@@ -6,8 +6,9 @@
 #include "floating_point.hpp"
 
 namespace scaluq::internal {
+// Match Kokkos::complex alignment so compilers can load and store both components together.
 template <Precision Prec>
-class Complex {
+class alignas(2 * sizeof(Float<Prec>)) Complex {
     using FloatType = Float<Prec>;
 
 public:

@@ -54,7 +54,7 @@ void multi_dense_matrix_gate_simd(std::uint64_t target_mask,
     const auto blocks = (state.flat_dim() >> std::popcount(skip_mask)) / lanes;
     const auto outer_mask = ~outer_targets & (state.dim() - 1);
     const int team_size = blocks == 1 ? ExecSpace().concurrency() : 1;
-    // Kokkos scratch views only guarantee eight-byte alignment by default.
+    // Kokkos scratch views do not guarantee SIMD-vector alignment.
     constexpr auto alignment = sizeof(Complex<State::prec>) * lanes;
     const auto scratch_bytes = alignment * outer_dim;
     const int scratch_level =
