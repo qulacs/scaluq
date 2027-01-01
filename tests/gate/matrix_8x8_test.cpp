@@ -4,8 +4,7 @@
 #include <bit>
 #include <scaluq/gate/gate_factory.hpp>
 
-#include "../../src/gate/update_ops.hpp"
-#include "../../src/gate/update_ops_matrix_8x8.hpp"
+#include "../../src/gate/update_ops_matrix_fixed.hpp"
 #include "../test_environment.hpp"
 
 namespace {
@@ -16,8 +15,6 @@ using scaluq::internal::convert_internal_matrix_to_external_matrix;
 using scaluq::internal::DenseMatrixGateImpl;
 using scaluq::internal::GatePtr;
 using scaluq::internal::Matrix8x8;
-using scaluq::internal::three_target_dense_matrix_gate;
-using scaluq::internal::three_target_dense_matrix_gate_scalar;
 
 template <typename T>
 class Matrix8x8Test : public FixtureBase<T> {};
@@ -25,11 +22,13 @@ TYPED_TEST_SUITE(Matrix8x8Test, TestTypes, NameGenerator);
 
 template <int Pattern>
 constexpr CoefKind matrix_kind(std::size_t index) {
+    constexpr std::array kinds{
+        CoefKind::General, CoefKind::Real, CoefKind::Imag, CoefKind::Zero, CoefKind::One};
     if constexpr (Pattern == 0) return CoefKind::General;
-    if constexpr (Pattern == 1) return static_cast<CoefKind>(((index / 8) ^ (index % 8)) % 5);
+    if constexpr (Pattern == 1) return kinds[((index / 8) ^ (index % 8)) % kinds.size()];
     // Includes a completely zero row and mixed kinds within each SIMD coefficient.
     if constexpr (Pattern == 2)
-        return index < 8 ? CoefKind::Zero : static_cast<CoefKind>((index / 8 * 3 + index % 8) % 5);
+        return index < 8 ? CoefKind::Zero : kinds[(index / 8 * 3 + index % 8) % kinds.size()];
     return CoefKind::Zero;
 }
 
@@ -60,10 +59,11 @@ void apply_kernel(std::uint64_t targets,
                   bool scalar,
                   std::index_sequence<I...>) {
     if (scalar) {
-        three_target_dense_matrix_gate_scalar<matrix_kind<Pattern>(I)...>(
+        using Rows = scaluq::internal::MatrixRows<8, matrix_kind<Pattern>(I)...>;
+        scaluq::internal::FixedMatrixKernel<Rows, scaluq::internal::ScalarPacket<State::prec>>::run(
             targets, controls, values, matrix, state);
     } else {
-        three_target_dense_matrix_gate<matrix_kind<Pattern>(I)...>(
+        scaluq::internal::fixed_dense_matrix_gate<matrix_kind<Pattern>(I)...>(
             targets, controls, values, matrix, state);
     }
 }

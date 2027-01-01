@@ -173,6 +173,18 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(eigen)
 
+# Use Highway headers only. The hwy subdirectory has no CMakeLists.txt,
+# so no Highway target needs to be built or exported.
+if(NOT SCALUQ_USE_DEVICE AND NOT SCALUQ_STATIC_ANALYSIS)
+    FetchContent_Declare(
+        highway
+        GIT_REPOSITORY https://github.com/google/highway.git
+        GIT_TAG 2607d3b5b0113992fe84d3848859eae13b3b52c1 # 1.4.0
+        SOURCE_SUBDIR hwy
+    )
+    FetchContent_MakeAvailable(highway)
+endif()
+
 # nlohmann_json
 FetchContent_Declare(
     json

@@ -1,3 +1,4 @@
+#include <bit>
 #include <ranges>
 #include <scaluq/types.hpp>
 
